@@ -11,6 +11,8 @@ let products = [], allOrders = [], adminUsers = [];
 let unsubP = null, unsubO = null;
 let siteCategories = [];
 let openUserUid = null; // üye detay aç/kapa
+let payments = [];      // tahsilatlar
+let showSupply = false; // tedarik listesi görünümü
 let activeTab = "orders";
 let editingOrderId = null;      // düzenleme modundaki sipariş
 let editItems = [];             // düzenleme kopyası
@@ -57,6 +59,10 @@ onAuthStateChanged(auth, async user => {
 });
 
 function startListeners() {
+  onSnapshot(collection(db, "payments"), snap => {
+    payments = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    if (activeTab === "users") renderUsers();
+  });
   onSnapshot(collection(db, "categories"), snap => {
     siteCategories = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order || 0) - (b.order || 0));
     if (activeTab === "products") renderProducts();
@@ -124,6 +130,7 @@ function renderOrders() {
       <div class="stat"><div class="stat-num">${TL}${fmt(ciro)}</div><div class="stat-lbl">Ciro</div></div>
     </div>
     <div class="toolbar">
+      <button class="btn-ghost" onclick="toggleSupply()">${showSupply ? "Siparişlere dön" : "Tedarik listesi"}</button>
       <span class="eyebrow">Filtre</span>
       <select class="sel" id="f-status" onchange="renderOrdersKeep()">
         <option value="hepsi" ${filter === "hepsi" ? "selected" : ""}>Tümü</option>
@@ -135,10 +142,40 @@ function renderOrders() {
         <option value="iptal" ${filter === "iptal" ? "selected" : ""}>İptal</option>
       </select>
     </div>
-    ${list.length === 0 ? `<div class="empty">Sipariş yok</div>` : list.map(o =>
-      editingOrderId === o.id ? editCard(o) : orderCard(o)
-    ).join("")}
+    ${showSupply ? supplyView() :
+      (list.length === 0 ? `<div class="empty">Sipariş yok</div>` : list.map(o =>
+        editingOrderId === o.id ? editCard(o) : orderCard(o)
+      ).join(""))}
     <div style="height:32px"></div>`;
+}
+
+window.toggleSupply = () => { showSupply = !showSupply; renderOrders(); };
+
+function supplyView() {
+  const open = allOrders.filter(o => o.status === "bekliyor" || o.status === "hazirlaniyor");
+  if (open.length === 0) return `<div class="empty">Bekleyen veya hazırlanan sipariş yok</div>`;
+  const groups = {};
+  open.forEach(o => (o.items || []).forEach(i => {
+    const p = i.manual ? null : products.find(x => x.id === i.id);
+    const src = i.manual ? "Manuel kalemler" : (p?.temin || "Belirtilmemiş");
+    const key = i.manual ? "m_" + i.name : i.id;
+    groups[src] = groups[src] || {};
+    const g = groups[src][key] = groups[src][key] || { name: i.name, code: i.code, qty: 0, orders: {} };
+    g.qty += i.qty;
+    g.orders[o.num] = (g.orders[o.num] || 0) + i.qty;
+  }));
+  return `<div class="section"><div class="section-title">Tedarik listesi — ${open.length} açık sipariş</div>
+    ${Object.keys(groups).sort((a,b)=>a.localeCompare(b,"tr")).map(src => `
+      <div style="margin-top:18px">
+        <div class="eyebrow" style="font-size:11px;color:var(--ink);margin-bottom:4px">${esc(src)}</div>
+        ${Object.values(groups[src]).sort((a,b)=>b.qty-a.qty).map(g => `
+          <div class="sum-row">
+            <span style="flex:1">${g.code && g.code !== "MNL" ? `<span class="eyebrow">No ${esc(g.code)}</span> ` : ""}${esc(g.name)}</span>
+            <span class="eyebrow">${Object.entries(g.orders).map(([n,q])=>`${esc(n)}: ${q}`).join(" · ")}</span>
+            <b class="num" style="min-width:60px;text-align:right">×${g.qty}</b>
+          </div>`).join("")}
+      </div>`).join("")}
+  </div>`;
 }
 window.renderOrdersKeep = () => { const v = $("f-status").value; renderOrders(); $("f-status").value = v; };
 
@@ -175,6 +212,11 @@ function orderCard(o) {
       </select>
       ${editable ? `<button class="btn-ghost" onclick="startEdit('${o.id}')">Düzenle</button>` : ""}
       <button class="btn-ghost" onclick="generateProforma('${o.id}')">Proforma</button>
+      ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor") ? (
+        !o.invoice ? `<button class="btn-ghost" onclick="openInvoiceModal('${o.id}')">Fatura</button>` :
+        o.invoice.status === "taslak" ? `<button class="btn-ghost" style="border-color:#854F0B;color:#854F0B" onclick="openInvoiceModal('${o.id}')">Fatura: Taslak</button>` :
+        `<span class="eyebrow" style="color:var(--ok)">Fatura onaylandı${o.invoice.status === "kesildi" ? " · kesildi" : " · kesim bekliyor"}</span>`
+      ) : ""}
       <button class="btn-ghost" style="border-color:var(--danger);color:var(--danger)" onclick="deleteOrder('${o.id}')">Sil</button>
     </div>
   </div>`;
@@ -733,6 +775,7 @@ function renderProducts() {
         <span style="flex:1;min-width:110px"><label class="lbl">Kritik eşik</label><input class="field" type="number" min="0" id="np-min" placeholder="5"></span>
         <span style="flex:1;min-width:90px"><label class="lbl">Emoji</label><input class="field" id="np-emoji" placeholder="☕"></span>
         <span style="flex:2;min-width:180px"><label class="lbl">Fotoğraf URL</label><input class="field" id="np-img" placeholder="https://…"></span>
+        <span style="flex:1;min-width:130px"><label class="lbl">Temin yeri</label><input class="field" id="np-temin" placeholder="Merkez üretim"></span>
       </div>
       <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;cursor:pointer">
         <input type="checkbox" id="np-unstocked" style="width:15px;height:15px;accent-color:var(--ink)">
@@ -778,8 +821,9 @@ function prodRow(p) {
       <div style="margin-top:3px">${stockBadge(p)}${p.img ? ` <span class="eyebrow">foto ✓</span>` : ""}</div>
     </div>
     <label class="eyebrow">Fiyat ${TL}<input type="number" step="0.01" min="0" value="${p.price}" id="pp-${p.id}"></label>
-    <label class="eyebrow">Stok <input type="number" value="${p.stock ?? 0}" id="ps-${p.id}" ${p.unstocked ? "disabled" : ""}></label>
+    <label class="eyebrow">Stok <input type="number" value="${p.unstocked ? "" : (p.stock ?? 0)}" placeholder="${p.unstocked ? "—" : "0"}" id="ps-${p.id}" ${p.unstocked ? 'disabled style="opacity:.35"' : ""}></label>
     <label class="eyebrow">Eşik <input type="number" min="0" value="${p.minStock ?? 5}" id="pm-${p.id}" style="width:52px"></label>
+    <label class="eyebrow">Temin <input type="text" value="${esc(p.temin || "")}" id="pt-${p.id}" style="width:110px;border:0;border-bottom:0.5px solid var(--hair);background:transparent;font-family:inherit;font-size:13px;padding:4px 0"></label>
     <label class="eyebrow">KDV <select class="sel" id="pv-${p.id}">
       <option value="0.20" ${vatOf(p) === 0.20 ? "selected" : ""}>%20</option>
       <option value="0.10" ${vatOf(p) === 0.10 ? "selected" : ""}>%10</option>
@@ -828,6 +872,8 @@ window.addProduct = async function () {
   };
   const img = $("np-img").value.trim();
   if (img) data.img = img;
+  const temin = $("np-temin").value.trim();
+  if (temin) data.temin = temin;
   await addDoc(collection(db, "products"), data);
   showToast("Ürün eklendi");
 };
@@ -838,7 +884,8 @@ window.saveProduct = async function (id) {
   const upd = {
     price,
     minStock: parseInt($("pm-" + id).value, 10) || 5,
-    vat: Number($("pv-" + id).value)
+    vat: Number($("pv-" + id).value),
+    temin: $("pt-" + id)?.value.trim() || ""
   };
   const stockEl = $("ps-" + id);
   if (stockEl && !stockEl.disabled) upd.stock = parseInt(stockEl.value, 10) || 0;
@@ -913,7 +960,10 @@ function userRow(u) {
         ${u.approved === false ? `<span class="status bekliyor" style="margin-left:8px">Onay bekliyor</span>` : ""}
         ${u.adminApproved ? `<span class="eyebrow" style="margin-left:8px">Panel yetkili</span>` : ""}
       </span>
-      <span class="eyebrow num">${u.orderCount || 0} sipariş · ${TL}${fmt(u.totalSpent || 0)}</span>
+      <span class="eyebrow num">${u.orderCount || 0} sipariş · ${(() => {
+        const b = userBalance(u.uid);
+        return `<b style="color:${b > 0 ? "var(--danger)" : "var(--ok)"}">bakiye ${TL}${fmt(b)}</b>`;
+      })()}</span>
     </div>
     <div class="o-meta">${esc(u.phone || "—")} · ${esc(u.email || "—")}</div>
     <div class="o-actions">
@@ -923,6 +973,8 @@ function userRow(u) {
       <button class="btn-ghost" onclick="toggleUserDetail('${u.uid}')">${open ? "Geçmişi kapat" : "Sipariş geçmişi"}</button>
     </div>
     ${open ? `<div style="margin-top:10px;border-top:0.5px solid var(--hair);padding-top:8px">
+      ${statement(u.uid)}
+      <div class="eyebrow" style="margin-top:16px;color:var(--ink)">Sipariş geçmişi</div>
       ${orders.length === 0 ? `<div class="empty" style="padding:16px 0">Sipariş yok</div>` :
         orders.map(o => `<div class="sum-row">
           <span><span class="num">${esc(o.num)}</span> <span class="status ${esc(o.status)}" style="margin-left:8px">${STATUS_LABEL[o.status] || esc(o.status)}</span></span>
@@ -934,6 +986,76 @@ function userRow(u) {
 }
 
 window.toggleUserDetail = uid => { openUserUid = openUserUid === uid ? null : uid; renderUsers(); };
+
+// borç = kesinleşen siparişler (KDV dahil), alacak = tahsilatlar
+function userDebits(uid) {
+  return allOrders
+    .filter(o => o.uid === uid && (o.status === "tamamlandi" || o.status === "teslim-bekliyor"))
+    .map(o => ({ date: o.createdAt || "", label: `Sipariş ${o.num}`, debit: o.totalWithVat ?? o.total, credit: 0 }));
+}
+function userBalance(uid) {
+  const borc = userDebits(uid).reduce((s, r) => s + r.debit, 0);
+  const tahsil = payments.filter(p => p.uid === uid).reduce((s, p) => s + p.amount, 0);
+  return borc - tahsil;
+}
+
+let stStart = "", stEnd = "";
+window.setStRange = (s1, s2) => { if (s1 !== null) stStart = s1; if (s2 !== null) stEnd = s2; renderUsers(); };
+
+function statement(uid) {
+  const rows = userDebits(uid)
+    .concat(payments.filter(p => p.uid === uid).map(p => ({ date: p.date || "", label: "Tahsilat" + (p.note ? " — " + p.note : ""), debit: 0, credit: p.amount, pid: p.id })))
+    .sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  const filtered = rows.filter(r => {
+    const d = new Date(r.date || 0);
+    if (stStart && d < new Date(stStart)) return false;
+    if (stEnd && d > new Date(stEnd + "T23:59:59")) return false;
+    return true;
+  });
+  const donemBorc = filtered.reduce((s, r) => s + r.debit, 0);
+  const donemTahsil = filtered.reduce((s, r) => s + r.credit, 0);
+  return `
+    <div class="toolbar" style="padding-left:0;padding-right:0">
+      <span class="eyebrow">Dönem</span>
+      <input class="field" type="date" value="${stStart}" onchange="setStRange(this.value, null)" style="width:145px;padding:4px 0">
+      <span class="eyebrow">—</span>
+      <input class="field" type="date" value="${stEnd}" onchange="setStRange(null, this.value)" style="width:145px;padding:4px 0">
+      <span style="flex:1"></span>
+      <span class="eyebrow num">Dönem: borç ${TL}${fmt(donemBorc)} · tahsilat ${TL}${fmt(donemTahsil)} · fark <b>${TL}${fmt(donemBorc - donemTahsil)}</b></span>
+    </div>
+    ${filtered.length === 0 ? `<div class="empty" style="padding:14px 0">Bu dönemde hareket yok</div>` :
+      filtered.map(r => `<div class="sum-row">
+        <span class="eyebrow" style="min-width:86px">${r.date ? new Date(r.date).toLocaleDateString("tr-TR") : "—"}</span>
+        <span style="flex:1">${esc(r.label)}</span>
+        <span class="num" style="min-width:96px;text-align:right;color:${r.debit ? "var(--danger)" : "var(--ok)"}">${r.debit ? TL + fmt(r.debit) : "−" + TL + fmt(r.credit)}</span>
+        ${r.pid ? `<button class="x-btn" onclick="deletePayment('${r.pid}')" aria-label="Tahsilatı sil">×</button>` : `<span style="width:23px"></span>`}
+      </div>`).join("")}
+    <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px;border-top:0.5px solid var(--hair);padding-top:10px">
+      <span><label class="lbl">Tahsilat ${TL}</label><input class="field" type="number" step="0.01" min="0" id="pay-amount" style="width:120px"></span>
+      <span><label class="lbl">Tarih</label><input class="field" type="date" id="pay-date" value="${new Date().toISOString().slice(0,10)}" style="width:145px"></span>
+      <span style="flex:1;min-width:140px"><label class="lbl">Not</label><input class="field" id="pay-note" placeholder="Havale, elden…"></span>
+      <button class="btn-ghost" onclick="addPayment('${uid}')">Tahsilat kaydet</button>
+    </div>`;
+}
+
+window.addPayment = async function (uid) {
+  const amount = num($("pay-amount").value);
+  if (amount <= 0) { showToast("Geçerli tutar girin"); return; }
+  const dateVal = $("pay-date").value;
+  await addDoc(collection(db, "payments"), {
+    uid, amount,
+    date: dateVal ? new Date(dateVal).toISOString() : new Date().toISOString(),
+    note: $("pay-note").value.trim(),
+    createdAt: new Date().toISOString()
+  });
+  showToast("Tahsilat kaydedildi");
+};
+
+window.deletePayment = async function (id) {
+  if (!confirm("Bu tahsilat kaydı silinsin mi?")) return;
+  await deleteDoc(doc(db, "payments", id));
+  showToast("Tahsilat silindi");
+};
 
 window.approveUser = async function (uid) {
   await updateDoc(doc(db, "users", uid), { approved: true });
@@ -962,9 +1084,16 @@ window.adminSendReset = async function (email) {
 // =====================================================
 let reportPeriod = "all";
 
+let reportStart = "", reportEnd = "";
+
 function inPeriod(o) {
-  if (reportPeriod === "all") return true;
   const d = new Date(o.createdAt || 0);
+  if (reportPeriod === "custom") {
+    if (reportStart && d < new Date(reportStart)) return false;
+    if (reportEnd && d > new Date(reportEnd + "T23:59:59")) return false;
+    return true;
+  }
+  if (reportPeriod === "all") return true;
   const now = new Date();
   if (reportPeriod === "month") return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth();
   if (reportPeriod === "prev") {
@@ -997,7 +1126,12 @@ function renderReports() {
         <option value="all" ${reportPeriod === "all" ? "selected" : ""}>Tümü</option>
         <option value="month" ${reportPeriod === "month" ? "selected" : ""}>Bu ay</option>
         <option value="prev" ${reportPeriod === "prev" ? "selected" : ""}>Geçen ay</option>
+        <option value="custom" ${reportPeriod === "custom" ? "selected" : ""}>Tarih aralığı</option>
       </select>
+      ${reportPeriod === "custom" ? `
+        <input class="field" type="date" value="${reportStart}" onchange="setReportRange(this.value, null)" style="width:150px;padding:4px 0">
+        <span class="eyebrow">—</span>
+        <input class="field" type="date" value="${reportEnd}" onchange="setReportRange(null, this.value)" style="width:150px;padding:4px 0">` : ""}
     </div>
     <div class="stats">
       <div class="stat"><div class="stat-num">${TL}${fmt(revenue)}</div><div class="stat-lbl">Ciro (KDV hariç)</div></div>
@@ -1006,6 +1140,24 @@ function renderReports() {
       <div class="stat"><div class="stat-num">${revenue > 0 ? (profit / revenue * 100).toFixed(1) : "0"}%</div><div class="stat-lbl">Marj</div></div>
     </div>
     ${unknown > 0 ? `<div class="note-box" style="margin:14px 20px 0">Bazı kalemlerde maliyet kaydı yok (eski siparişler veya alış fiyatı girilmemiş ürünler) — bu kalemler maliyete 0 olarak yansıdı, kâr olduğundan yüksek görünebilir.</div>` : ""}
+    <div class="section">
+      <div class="section-title">Ürün bazında satış</div>
+      ${(() => {
+        const agg = {};
+        done.forEach(o => (o.items || []).forEach(i => {
+          const key = i.manual ? "m_" + i.name : (i.id || i.code);
+          const a = agg[key] = agg[key] || { code: i.code, name: i.name, manual: !!i.manual, qty: 0, net: 0 };
+          a.qty += i.qty; a.net += i.price * i.qty;
+        }));
+        const rowsA = Object.values(agg).sort((a, b) => b.qty - a.qty);
+        return rowsA.length === 0 ? `<div class="empty">Bu dönemde satış yok</div>` :
+          rowsA.map(a => `<div class="sum-row">
+            <span style="flex:1">${a.code && a.code !== "MNL" ? `<span class="eyebrow">No ${esc(a.code)}</span> ` : ""}${esc(a.name)}${a.manual ? `<span class="tag-man">MANUEL</span>` : ""}</span>
+            <b class="num" style="min-width:64px;text-align:right">×${a.qty}</b>
+            <span class="num" style="min-width:100px;text-align:right">${TL}${fmt(a.net)}</span>
+          </div>`).join("");
+      })()}
+    </div>
     <div class="section">
       <div class="section-title">Sipariş bazında</div>
       ${rows.length === 0 ? `<div class="empty">Bu dönemde tamamlanan sipariş yok</div>` :
@@ -1019,3 +1171,85 @@ function renderReports() {
     </div>`;
 }
 window.setReportPeriod = v => { reportPeriod = v; renderReports(); };
+window.setReportRange = (s1, s2) => { if (s1 !== null) reportStart = s1; if (s2 !== null) reportEnd = s2; renderReports(); };
+
+// =====================================================
+// FATURA (Pavo — taslak/onay; kesim bağlantısı doküman gelince)
+// =====================================================
+window.openInvoiceModal = function (orderId) {
+  const o = allOrders.find(x => x.id === orderId);
+  if (!o) return;
+  const u = adminUsers.find(x => x.uid === o.uid) || {};
+  const inv = o.invoice || {};
+  const b = inv.buyer || {};
+  document.getElementById("fmodal")?.remove();
+  const m = document.createElement("div");
+  m.id = "fmodal"; m.className = "modal-bg";
+  m.innerHTML = `<div class="modal" style="max-width:560px;max-height:90vh;overflow-y:auto">
+    <div class="section-title">Fatura taslağı — ${esc(o.num)}</div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <span style="flex:2;min-width:200px"><label class="lbl">Ünvan *</label><input class="field" id="fv-title" value="${esc(b.title ?? u.taxTitle ?? u.cafe ?? "")}"></span>
+      <span style="flex:1;min-width:140px"><label class="lbl">VKN / TCKN *</label><input class="field" id="fv-taxno" value="${esc(b.taxNo ?? u.taxNo ?? "")}"></span>
+    </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap">
+      <span style="flex:1;min-width:140px"><label class="lbl">Vergi dairesi</label><input class="field" id="fv-office" value="${esc(b.taxOffice ?? u.taxOffice ?? "")}"></span>
+      <span style="flex:1;min-width:140px"><label class="lbl">Belge tipi</label>
+        <select class="sel" id="fv-type" style="width:100%;margin-top:6px">
+          <option value="earsiv" ${(inv.type ?? "earsiv") === "earsiv" ? "selected" : ""}>e-Arşiv</option>
+          <option value="efatura" ${inv.type === "efatura" ? "selected" : ""}>e-Fatura</option>
+        </select></span>
+    </div>
+    <label class="lbl">Adres</label><textarea class="field" id="fv-addr" style="min-height:48px">${esc(b.address ?? u.taxAddress ?? "")}</textarea>
+    <div style="margin-top:16px;border-top:0.5px solid var(--hair);padding-top:8px">
+      ${(o.items || []).map(i => `<div class="sum-row">
+        <span style="flex:1">${esc(i.name)} ×${i.qty}</span>
+        <span class="eyebrow">KDV %${Math.round((i.vat ?? 0.20) * 100)}</span>
+        <span class="num" style="min-width:88px;text-align:right">${TL}${fmt(i.price * i.qty)}</span>
+      </div>`).join("")}
+      <div class="total-line" style="font-size:14px"><span>KDV hariç</span><span class="num">${TL}${fmt(o.total)}</span></div>
+      <div class="total-line" style="font-size:14px;padding-top:4px"><span>KDV</span><span class="num">${TL}${fmt(o.totalVat || 0)}</span></div>
+      <div class="total-line"><span>Genel toplam</span><span class="num">${TL}${fmt(o.totalWithVat ?? (o.total + (o.totalVat || 0)))}</span></div>
+    </div>
+    <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:12px;cursor:pointer">
+      <input type="checkbox" id="fv-save" checked style="width:14px;height:14px;accent-color:var(--ink)">
+      Fatura bilgilerini üye profiline kaydet (bir dahaki sefere hazır gelsin)
+    </label>
+    <button class="btn-solid" onclick="saveInvoiceDraft('${o.id}')">Taslağı kaydet</button>
+    ${inv.status === "taslak" ? `<button class="btn-solid" style="margin-top:10px;background:var(--ok)" onclick="approveInvoice('${o.id}')">Onayla — kesime hazırla</button>` : ""}
+    <button class="link" style="margin-top:14px" onclick="document.getElementById('fmodal').remove()">Kapat</button>
+  </div>`;
+  document.body.appendChild(m);
+};
+
+window.saveInvoiceDraft = async function (orderId) {
+  const title = $("fv-title").value.trim();
+  const taxNo = $("fv-taxno").value.trim();
+  if (!title || !taxNo) { showToast("Ünvan ve VKN/TCKN zorunlu"); return; }
+  const buyer = {
+    title, taxNo,
+    taxOffice: $("fv-office").value.trim(),
+    address: $("fv-addr").value.trim()
+  };
+  const type = $("fv-type").value;
+  const o = allOrders.find(x => x.id === orderId);
+  await updateDoc(doc(db, "orders", orderId), {
+    invoice: { status: "taslak", type, buyer, createdAt: o?.invoice?.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() }
+  });
+  if ($("fv-save").checked && o?.uid) {
+    await updateDoc(doc(db, "users", o.uid), { taxTitle: title, taxNo, taxOffice: buyer.taxOffice, taxAddress: buyer.address });
+  }
+  document.getElementById("fmodal")?.remove();
+  showToast("Fatura taslağı kaydedildi");
+};
+
+window.approveInvoice = async function (orderId) {
+  const o = allOrders.find(x => x.id === orderId);
+  if (!o?.invoice) return;
+  if (!confirm("Fatura onaylansın mı?\n\nNot: Pavo bağlantısı kurulduğunda onaylı taslaklar tek tuşla kesilecek; şu an 'kesim bekliyor' olarak işaretlenir.")) return;
+  await updateDoc(doc(db, "orders", orderId), {
+    "invoice.status": "onaylandi",
+    "invoice.approvedAt": new Date().toISOString()
+  });
+  document.getElementById("fmodal")?.remove();
+  showToast("Fatura onaylandı — kesim Pavo bağlantısını bekliyor");
+};

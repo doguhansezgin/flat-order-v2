@@ -340,23 +340,137 @@ window.submitOrder = async function () {
 // ---------- siparişlerim ----------
 const STATUS_LABEL = { bekliyor: "Bekliyor", hazirlaniyor: "Hazırlanıyor", "teslim-bekliyor": "Teslim onayı bekliyor", tamamlandi: "Tamamlandı", iptal: "İptal" };
 
+let custEditId = null;
+let custEditItems = [];
+
 function renderOrders() {
   if (myOrders.length === 0) { $("orders-content").innerHTML = `<div class="empty">Henüz sipariş yok</div>`; return; }
-  $("orders-content").innerHTML = `<div style="height:12px"></div>` + myOrders.map(o => `
+  $("orders-content").innerHTML = `<div style="height:12px"></div>` + myOrders.map(o =>
+    custEditId === o.id ? custEditCard(o) : `
     <div class="order">
       <div class="order-head">
         <span><span class="num" style="font-weight:500">${esc(o.num)}</span>
-          <span class="status ${esc(o.status)}" style="margin-left:10px">${STATUS_LABEL[o.status] || esc(o.status)}</span></span>
+          <span class="status ${esc(o.status)}" style="margin-left:10px">${STATUS_LABEL[o.status] || esc(o.status)}</span>
+          ${o.edited ? `<span class="eyebrow" style="margin-left:8px">Düzenlendi</span>` : ""}</span>
         <span class="eyebrow">${esc(o.date || "")}</span>
       </div>
       <div class="order-items">${(o.items || []).map(i => `${esc(i.name)} ×${i.qty}`).join(" · ")}</div>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px">
-        <span class="num" style="font-size:15px">${TL}${fmt(o.total)}</span>
+      <div style="display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap">
+        <span class="num" style="font-size:15px;margin-right:auto">${TL}${fmt(o.total)}</span>
+        ${o.status === "bekliyor" ? `<button class="btn-ghost" onclick="custStartEdit('${o.id}')">Düzenle</button>` : ""}
+        <button class="btn-ghost" onclick="custProforma('${o.id}')">Proforma</button>
         <button class="btn-ghost" onclick="reorder('${o.id}')">Tekrarla</button>
       </div>
       ${o.status === "teslim-bekliyor" ? deliveryBlock(o) : ""}
     </div>`).join("");
 }
+
+window.custStartEdit = function (oid) {
+  const o = myOrders.find(x => x.id === oid);
+  if (!o || o.status !== "bekliyor") return;
+  custEditId = oid;
+  custEditItems = (o.items || []).map(i => ({ ...i }));
+  renderOrders();
+};
+window.custCancelEdit = function () { custEditId = null; custEditItems = []; renderOrders(); };
+
+function custEditCard(o) {
+  const inOrder = new Set(custEditItems.filter(i => !i.manual).map(i => i.id));
+  const addable = products.filter(p => !inOrder.has(p.id));
+  const total = custEditItems.reduce((s, i) => s + i.price * i.qty, 0);
+  return `<div class="order" style="border-top-width:2px">
+    <div class="order-head">
+      <span><span class="num" style="font-weight:500">${esc(o.num)}</span> <span class="eyebrow" style="margin-left:10px">Düzenleniyor</span></span>
+      <span class="eyebrow">${esc(o.date || "")}</span>
+    </div>
+    <div style="margin-top:8px">
+      ${custEditItems.map((i, idx) => `
+        <div class="deliv-row">
+          <span style="flex:1">${esc(i.name)}</span>
+          <span class="qty" style="margin:0">
+            <button onclick="custEditQty(${idx}, -1)" aria-label="Azalt">−</button>
+            <input type="number" min="1" value="${i.qty}" onchange="custEditSet(${idx}, this.value)" aria-label="Adet">
+            <button onclick="custEditQty(${idx}, 1)" aria-label="Artır">+</button>
+          </span>
+          <span class="num" style="min-width:80px;text-align:right">${TL}${fmt(i.price * i.qty)}</span>
+          <button onclick="custEditRemove(${idx})" style="background:none;border:0;color:var(--danger);font-size:15px;cursor:pointer" aria-label="Kalemi çıkar">×</button>
+        </div>`).join("")}
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap">
+      <select class="field" id="cust-add-sel" style="flex:1;min-width:180px;padding:8px 0">
+        <option value="">Ürün ekle…</option>
+        ${addable.map(p => `<option value="${p.id}">No ${esc(p.code || "—")} · ${esc(p.name)} — ${fmt(p.price)}</option>`).join("")}
+      </select>
+      <button class="btn-ghost" onclick="custEditAdd()">Ekle</button>
+    </div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px">
+      <span class="num" style="font-size:15px;font-weight:500">${TL}${fmt(total)}</span>
+      <span style="display:flex;gap:10px">
+        <button class="btn-ghost" onclick="custCancelEdit()">Vazgeç</button>
+        <button class="btn-ghost" style="background:var(--ink);color:var(--paper)" onclick="custSaveEdit('${o.id}')">Kaydet</button>
+      </span>
+    </div>
+  </div>`;
+}
+
+window.custEditQty = (idx, d) => { custEditItems[idx].qty = Math.max(1, custEditItems[idx].qty + d); renderOrders(); };
+window.custEditSet = (idx, v) => { const n = parseInt(v, 10); custEditItems[idx].qty = isNaN(n) || n < 1 ? 1 : n; renderOrders(); };
+window.custEditRemove = idx => { custEditItems.splice(idx, 1); renderOrders(); };
+window.custEditAdd = function () {
+  const id = $("cust-add-sel")?.value;
+  if (!id) return;
+  const p = products.find(x => x.id === id);
+  if (!p) return;
+  custEditItems.push({ id: p.id, code: p.code, name: p.name, qty: 1, price: p.price, vat: vatOf(p), vatAmount: p.price * vatOf(p) });
+  renderOrders();
+};
+
+window.custSaveEdit = async function (oid) {
+  const o = myOrders.find(x => x.id === oid);
+  if (!o) return;
+  if (o.status !== "bekliyor") { showToast("Sipariş hazırlanmaya başlandı, düzenlenemez"); custCancelEdit(); return; }
+  if (custEditItems.length === 0) { showToast("Sipariş boş olamaz"); return; }
+  const items = custEditItems.map(i => ({ ...i, vatAmount: i.price * i.qty * (i.vat ?? 0.20) }));
+  const total = items.reduce((s, i) => s + i.price * i.qty, 0);
+  const totalVat = items.reduce((s, i) => s + i.vatAmount, 0);
+  try {
+    await updateDoc(doc(db, "orders", oid), {
+      items, total, totalVat, totalWithVat: total + totalVat,
+      edited: true, editedAt: new Date().toISOString()
+    });
+    custEditId = null; custEditItems = [];
+    showToast("Siparişiniz güncellendi");
+  } catch (e) {
+    showToast("Güncellenemedi — sipariş hazırlığa alınmış olabilir");
+  }
+};
+
+window.custProforma = function (oid) {
+  const o = myOrders.find(x => x.id === oid);
+  if (!o) return;
+  const totalVat = o.totalVat ?? o.items.reduce((s, i) => s + i.price * i.qty * (i.vat ?? 0.20), 0);
+  const totalWithVat = o.totalWithVat ?? (o.total + totalVat);
+  const f = n => new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+  const rows = o.items.map(i => {
+    const lineNet = i.price * i.qty;
+    const v = i.vat ?? 0.20;
+    return `<tr><td>${esc(i.code || "—")}</td><td>${esc(i.name)}</td><td class="r">${i.qty}</td><td class="r">₺${f(i.price)}</td><td class="r">%${Math.round(v * 100)}</td><td class="r">₺${f(lineNet * v)}</td><td class="r b">₺${f(lineNet * (1 + v))}</td></tr>`;
+  }).join("");
+  const html = `<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><title>Proforma ${esc(o.num)}</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:-apple-system,"Segoe UI",Arial,sans-serif;color:#141414;background:#fff;padding:48px;font-size:13px}.top{display:flex;justify-content:space-between;align-items:baseline;padding-bottom:14px;border-bottom:2px solid #141414}.mark{font-size:18px;letter-spacing:6px;font-weight:600}.doc{text-align:right}.doc h1{font-size:13px;letter-spacing:3px;font-weight:600}.doc .sub{font-size:11px;color:#77766F;margin-top:2px}.parties{display:flex;gap:40px;margin:26px 0}.party{flex:1}.plbl{font-size:9px;letter-spacing:2px;text-transform:uppercase;color:#A3A29C;margin-bottom:6px}.pname{font-size:15px;font-weight:600}.pdet{font-size:12px;color:#77766F;margin-top:2px}table{width:100%;border-collapse:collapse;margin-top:6px}th{font-size:9px;letter-spacing:1.5px;text-transform:uppercase;color:#A3A29C;text-align:left;padding:8px;border-bottom:1px solid #141414;font-weight:600}td{padding:9px 8px;border-bottom:0.5px solid #E3E1DA;font-variant-numeric:tabular-nums}.r{text-align:right}th.r{text-align:right}.b{font-weight:600}.totals{margin-left:auto;width:300px;margin-top:16px}.trow{display:flex;justify-content:space-between;padding:6px 0;border-bottom:0.5px solid #E3E1DA;font-variant-numeric:tabular-nums}.trow.grand{border-bottom:0;border-top:2px solid #141414;margin-top:4px;padding-top:10px;font-size:16px;font-weight:600}.foot{margin-top:44px;padding-top:14px;border-top:0.5px solid #E3E1DA;font-size:10px;color:#A3A29C;text-align:center;letter-spacing:0.5px}.print-btn{position:fixed;top:16px;right:16px;background:#141414;color:#fff;border:0;padding:10px 20px;font-size:11px;letter-spacing:2px;cursor:pointer}@media print{.print-btn{display:none}body{padding:24px}}</style></head><body>
+<button class="print-btn" onclick="window.print()">YAZDIR</button>
+<div class="top"><span class="mark">FLAT</span><div class="doc"><h1>PROFORMA</h1><div class="sub">${esc(o.num)} · ${esc(o.date || "")}</div></div></div>
+<div class="parties"><div class="party"><div class="plbl">Satıcı</div><div class="pname">Flat Coffee &amp; Cake</div><div class="pdet">Merkez Üretim</div></div>
+<div class="party"><div class="plbl">Alıcı</div><div class="pname">${esc(o.cafe)}</div><div class="pdet">${esc(o.contact)}${o.phone ? " · " + esc(o.phone) : ""}</div></div></div>
+<table><thead><tr><th>No</th><th>Ürün</th><th class="r">Adet</th><th class="r">Birim</th><th class="r">KDV</th><th class="r">KDV Tutarı</th><th class="r">Toplam</th></tr></thead><tbody>${rows}</tbody></table>
+<div class="totals"><div class="trow"><span>Ara toplam</span><span>₺${f(o.total)}</span></div><div class="trow"><span>Toplam KDV</span><span>₺${f(totalVat)}</span></div><div class="trow grand"><span>Genel toplam</span><span>₺${f(totalWithVat)}</span></div></div>
+<div class="foot">Bu belge proforma niteliğinde olup resmi fatura değildir · Flat Coffee &amp; Cake · ${new Date().toLocaleDateString("tr-TR")}</div>
+</body></html>`;
+  const w = window.open("", "_blank");
+  if (!w) { showToast("Açılır pencere engellendi — tarayıcı izni verin"); return; }
+  w.document.write(html);
+  w.document.close();
+};
 
 function deliveryBlock(o) {
   if (o.deliveryIssue && !o.issueResolved) {
