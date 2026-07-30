@@ -159,24 +159,39 @@ window.setSupplyMode = m => { supplyMode = m; renderOrders(); };
 window.setSupplyCust = c => { supplyCust = c; renderOrders(); };
 
 function supplyView() {
-  let open = allOrders.filter(o => o.status === "bekliyor" || o.status === "hazirlaniyor");
+  // 1) açık siparişler: tüm kalemler  2) eksik bildirilenler: sadece eksik kalan miktar
+  let open = allOrders.filter(o =>
+    o.status === "bekliyor" || o.status === "hazirlaniyor" ||
+    (o.deliveryIssue && !o.issueResolved)
+  );
   const allCafes = [...new Set(open.map(o => o.cafe))].sort((a, b) => (a || "").localeCompare(b || "", "tr"));
   if (supplyCust !== "hepsi") open = open.filter(o => o.cafe === supplyCust);
-  if (open.length === 0) return `<div class="empty">Bekleyen veya hazırlanan sipariş yok</div>`;
+  if (open.length === 0) return `<div class="empty">Tedarik edilecek açık sipariş veya eksik teslimat yok</div>`;
 
   const groups = {};
-  open.forEach(o => (o.items || []).forEach(i => {
-    const p = i.manual ? null : products.find(x => x.id === i.id);
-    const src = supplyMode === "sube"
-      ? (o.cafe || "—")
-      : (i.manual ? "Manuel kalemler" : (p?.temin || "Belirtilmemiş"));
-    const key = (i.manual ? "m_" + i.name : i.id) + (supplyMode === "sube" ? "" : "");
-    groups[src] = groups[src] || {};
-    const g = groups[src][key] = groups[src][key] || { name: i.name, code: i.code, qty: 0, detail: {}, temin: p?.temin || (i.manual ? "manuel" : "—") };
-    g.qty += i.qty;
-    const label = supplyMode === "sube" ? o.num : (o.cafe || o.num);
-    g.detail[label] = (g.detail[label] || 0) + i.qty;
-  }));
+  open.forEach(o => {
+    const isIssue = o.deliveryIssue && !o.issueResolved;
+    // eksik bildirimli siparişte sadece eksik kalemler, eksik miktarıyla
+    const lines = isIssue
+      ? (o.missingItems || []).map(m => {
+          const orig = (o.items || []).find(x => x.code === m.code || x.name === m.name) || {};
+          return { id: orig.id, code: m.code, name: m.name, qty: m.ordered - m.received, manual: !!orig.manual, eksik: true };
+        }).filter(x => x.qty > 0)
+      : (o.items || []).map(i => ({ ...i, eksik: false }));
+
+    lines.forEach(i => {
+      const p = i.manual ? null : products.find(x => x.id === i.id);
+      const src = supplyMode === "sube"
+        ? (o.cafe || "—")
+        : (i.manual ? "Manuel kalemler" : (p?.temin || "Belirtilmemiş"));
+      const key = (i.manual ? "m_" + i.name : (i.id || i.code)) + (i.eksik ? "_eksik" : "");
+      groups[src] = groups[src] || {};
+      const g = groups[src][key] = groups[src][key] || { name: i.name, code: i.code, qty: 0, detail: {}, eksik: i.eksik, temin: p?.temin || (i.manual ? "manuel" : "—") };
+      g.qty += i.qty;
+      const label = (supplyMode === "sube" ? o.num : (o.cafe || o.num)) + (i.eksik ? " (eksik)" : "");
+      g.detail[label] = (g.detail[label] || 0) + i.qty;
+    });
+  });
 
   return `<div class="section">
     <div class="section-title">Tedarik listesi</div>
@@ -195,8 +210,8 @@ function supplyView() {
     </div>
 
     <div class="note-box" style="margin:12px 0 4px">
-      <b>Bu listeye giren siparişler</b> — sadece bekleyen ve hazırlanan:<br>
-      ${open.map(o => `${esc(o.num)} · ${esc(o.cafe)} · <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status]}</span> · ${esc(o.date || "")}`).join("<br>")}
+      <b>Bu listeye giren siparişler</b> — bekleyen, hazırlanan ve eksik bildirilenler:<br>
+      ${open.map(o => `${esc(o.num)} · ${esc(o.cafe)} · <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status]}</span>${(o.deliveryIssue && !o.issueResolved) ? ` <span class="status iptal">eksik teslimat — sadece eksik miktar</span>` : ""} · ${esc(o.date || "")}`).join("<br>")}
     </div>
 
     ${Object.keys(groups).sort((a, b) => a.localeCompare(b, "tr")).map(src => `
@@ -206,6 +221,7 @@ function supplyView() {
           <div class="sum-row">
             <span style="flex:1">
               ${g.code && g.code !== "MNL" ? `<span class="eyebrow">No ${esc(g.code)}</span> ` : ""}${esc(g.name)}
+              ${g.eksik ? `<span class="tag-ozel" style="border-color:var(--danger);color:var(--danger)">EKSİK</span>` : ""}
               ${supplyMode === "sube" ? `<span class="eyebrow" style="margin-left:6px">${esc(g.temin)}</span>` : ""}
             </span>
             <span class="eyebrow">${Object.entries(g.detail).map(([n, q]) => `${esc(n)}: ${q}`).join(" · ")}</span>
