@@ -151,87 +151,69 @@ function renderOrders() {
 
 window.toggleSupply = () => { showSupply = !showSupply; renderOrders(); };
 
+let supplyMode = "temin";   // temin | sube
+let supplyCust = "hepsi";   // müşteri filtresi
+
+window.setSupplyMode = m => { supplyMode = m; renderOrders(); };
+window.setSupplyCust = c => { supplyCust = c; renderOrders(); };
+
 function supplyView() {
-  const open = allOrders.filter(o => o.status === "bekliyor" || o.status === "hazirlaniyor");
+  let open = allOrders.filter(o => o.status === "bekliyor" || o.status === "hazirlaniyor");
+  const allCafes = [...new Set(open.map(o => o.cafe))].sort((a, b) => (a || "").localeCompare(b || "", "tr"));
+  if (supplyCust !== "hepsi") open = open.filter(o => o.cafe === supplyCust);
   if (open.length === 0) return `<div class="empty">Bekleyen veya hazırlanan sipariş yok</div>`;
+
   const groups = {};
   open.forEach(o => (o.items || []).forEach(i => {
     const p = i.manual ? null : products.find(x => x.id === i.id);
-    const src = i.manual ? "Manuel kalemler" : (p?.temin || "Belirtilmemiş");
-    const key = i.manual ? "m_" + i.name : i.id;
+    const src = supplyMode === "sube"
+      ? (o.cafe || "—")
+      : (i.manual ? "Manuel kalemler" : (p?.temin || "Belirtilmemiş"));
+    const key = (i.manual ? "m_" + i.name : i.id) + (supplyMode === "sube" ? "" : "");
     groups[src] = groups[src] || {};
-    const g = groups[src][key] = groups[src][key] || { name: i.name, code: i.code, qty: 0, orders: {} };
+    const g = groups[src][key] = groups[src][key] || { name: i.name, code: i.code, qty: 0, detail: {}, temin: p?.temin || (i.manual ? "manuel" : "—") };
     g.qty += i.qty;
-    g.orders[o.num] = (g.orders[o.num] || 0) + i.qty;
+    const label = supplyMode === "sube" ? o.num : (o.cafe || o.num);
+    g.detail[label] = (g.detail[label] || 0) + i.qty;
   }));
-  return `<div class="section"><div class="section-title">Tedarik listesi — ${open.length} açık sipariş</div>
-    ${Object.keys(groups).sort((a,b)=>a.localeCompare(b,"tr")).map(src => `
-      <div style="margin-top:18px">
-        <div class="eyebrow" style="font-size:11px;color:var(--ink);margin-bottom:4px">${esc(src)}</div>
-        ${Object.values(groups[src]).sort((a,b)=>b.qty-a.qty).map(g => `
+
+  return `<div class="section">
+    <div class="section-title">Tedarik listesi</div>
+
+    <div class="toolbar" style="padding:10px 0 0">
+      <span class="eyebrow">Grupla</span>
+      <select class="sel" onchange="setSupplyMode(this.value)">
+        <option value="temin" ${supplyMode === "temin" ? "selected" : ""}>Temin yerine göre</option>
+        <option value="sube" ${supplyMode === "sube" ? "selected" : ""}>Şubeye göre</option>
+      </select>
+      <span class="eyebrow" style="margin-left:10px">Şube</span>
+      <select class="sel" onchange="setSupplyCust(this.value)">
+        <option value="hepsi" ${supplyCust === "hepsi" ? "selected" : ""}>Hepsi</option>
+        ${allCafes.map(c => `<option value="${esc(c)}" ${supplyCust === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select>
+    </div>
+
+    <div class="note-box" style="margin:12px 0 4px">
+      <b>Bu listeye giren siparişler</b> — sadece bekleyen ve hazırlanan:<br>
+      ${open.map(o => `${esc(o.num)} · ${esc(o.cafe)} · <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status]}</span> · ${esc(o.date || "")}`).join("<br>")}
+    </div>
+
+    ${Object.keys(groups).sort((a, b) => a.localeCompare(b, "tr")).map(src => `
+      <div style="margin-top:22px">
+        <div style="font-size:12px;letter-spacing:0.14em;text-transform:uppercase;color:var(--ink);font-weight:500;border-bottom:1px solid var(--ink);padding-bottom:5px">${esc(src)}</div>
+        ${Object.values(groups[src]).sort((a, b) => b.qty - a.qty).map(g => `
           <div class="sum-row">
-            <span style="flex:1">${g.code && g.code !== "MNL" ? `<span class="eyebrow">No ${esc(g.code)}</span> ` : ""}${esc(g.name)}</span>
-            <span class="eyebrow">${Object.entries(g.orders).map(([n,q])=>`${esc(n)}: ${q}`).join(" · ")}</span>
+            <span style="flex:1">
+              ${g.code && g.code !== "MNL" ? `<span class="eyebrow">No ${esc(g.code)}</span> ` : ""}${esc(g.name)}
+              ${supplyMode === "sube" ? `<span class="eyebrow" style="margin-left:6px">${esc(g.temin)}</span>` : ""}
+            </span>
+            <span class="eyebrow">${Object.entries(g.detail).map(([n, q]) => `${esc(n)}: ${q}`).join(" · ")}</span>
             <b class="num" style="min-width:60px;text-align:right">×${g.qty}</b>
           </div>`).join("")}
       </div>`).join("")}
   </div>`;
 }
-window.renderOrdersKeep = () => { const v = $("f-status").value; renderOrders(); $("f-status").value = v; };
 
-function orderCard(o) {
-  const hasIssue = o.deliveryIssue && !o.issueResolved;
-  const editable = o.status === "bekliyor" || o.status === "hazirlaniyor";
-  return `<div class="o-card ${hasIssue ? "issue" : ""}">
-    <div class="o-head">
-      <span>
-        <span class="num" style="font-weight:500">${esc(o.num)}</span>
-        <span class="status ${esc(o.status)}" style="margin-left:10px">${STATUS_LABEL[o.status] || esc(o.status)}</span>
-        ${hasIssue ? `<span class="status iptal" style="margin-left:8px">Eksik teslimat</span>` : ""}
-        ${o.deliveryConfirmed ? `<span class="eyebrow" style="color:var(--ok);margin-left:8px">Müşteri onayladı</span>` : ""}
-        ${o.edited ? `<span class="eyebrow" style="margin-left:8px">Düzenlendi</span>` : ""}
-      </span>
-      <span class="eyebrow">${esc(o.date || "")}</span>
-    </div>
-    <div class="o-meta">${esc(o.cafe)} · ${esc(o.contact)} · ${esc(o.phone)}</div>
-    ${o.note ? `<div class="o-meta">Not: ${esc(o.note)}</div>` : ""}
-    <div class="o-items">${(o.items || []).map(i =>
-      `${esc(i.name)} ×${i.qty} = ${TL}${fmt(i.price * i.qty)}${i.priceEdited ? `<span class="tag-ozel" title="Liste: ₺${i.listPrice}">ÖZEL</span>` : ""}${i.manual ? `<span class="tag-man">MANUEL</span>` : ""}`
-    ).join(" &nbsp;·&nbsp; ")}</div>
-    ${hasIssue ? issueBox(o) : ""}
-    <div class="o-actions">
-      <span class="num" style="font-size:15px;font-weight:500">${TL}${fmt(o.total)}</span>
-      <span class="eyebrow num">+${TL}${fmt(o.totalVat || 0)} KDV</span>
-      <span style="flex:1"></span>
-      <select class="sel" onchange="updateOrderStatus('${o.id}', this.value)">
-        <option value="bekliyor" ${o.status === "bekliyor" ? "selected" : ""}>Bekliyor</option>
-        <option value="hazirlaniyor" ${o.status === "hazirlaniyor" ? "selected" : ""}>Hazırlanıyor</option>
-        <option value="teslim-bekliyor" disabled ${o.status === "teslim-bekliyor" ? "selected" : ""}>Teslim onayı bekliyor</option>
-        <option value="tamamlandi" ${o.status === "tamamlandi" ? "selected" : ""}>Tamamlandı</option>
-        <option value="iptal" ${o.status === "iptal" ? "selected" : ""}>İptal</option>
-      </select>
-      ${editable ? `<button class="btn-ghost" onclick="startEdit('${o.id}')">Düzenle</button>` : ""}
-      <button class="btn-ghost" onclick="generateProforma('${o.id}')">Proforma</button>
-      ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor") ? (
-        !o.invoice ? `<button class="btn-ghost" onclick="openInvoiceModal('${o.id}')">Fatura</button>` :
-        o.invoice.status === "taslak" ? `<button class="btn-ghost" style="border-color:#854F0B;color:#854F0B" onclick="openInvoiceModal('${o.id}')">Fatura: Taslak</button>` :
-        `<span class="eyebrow" style="color:var(--ok)">Fatura onaylandı${o.invoice.status === "kesildi" ? " · kesildi" : " · kesim bekliyor"}</span>`
-      ) : ""}
-      <button class="btn-ghost" style="border-color:var(--danger);color:var(--danger)" onclick="deleteOrder('${o.id}')">Sil</button>
-    </div>
-  </div>`;
-}
-
-function issueBox(o) {
-  return `<div class="issue-box">
-    <div class="eyebrow" style="color:var(--danger);margin-bottom:6px">Müşterinin bildirdiği eksikler</div>
-    ${(o.missingItems || []).map(m => `<div>No ${esc(m.code || "—")} · ${esc(m.name)} — sipariş ${m.ordered}, gelen <b>${m.received}</b> (eksik ${m.ordered - m.received})</div>`).join("")}
-    <div class="note-box">Stok bu siparişte zaten düşüldü. Eksiği yeni sipariş olarak girmeyin — gönderin ve "Çözüldü"ye basın; aksi halde stok ikinci kez düşer.</div>
-    <button class="btn-ghost" style="margin-top:10px" onclick="resolveDeliveryIssue('${o.id}')">Çözüldü ve tamamla</button>
-  </div>`;
-}
-
-// ---------- durum akışı ----------
 window.updateOrderStatus = async function (id, status) {
   const order = allOrders.find(o => o.id === id);
   const prev = order?.status;
