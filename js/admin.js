@@ -149,6 +149,7 @@ function renderOrders() {
     <div style="height:32px"></div>`;
 }
 
+window.renderOrdersKeep = () => { const v = $("f-status")?.value; renderOrders(); if (v && $("f-status")) $("f-status").value = v; };
 window.toggleSupply = () => { showSupply = !showSupply; renderOrders(); };
 
 let supplyMode = "temin";   // temin | sube
@@ -211,6 +212,59 @@ function supplyView() {
             <b class="num" style="min-width:60px;text-align:right">×${g.qty}</b>
           </div>`).join("")}
       </div>`).join("")}
+  </div>`;
+}
+
+function orderCard(o) {
+  const hasIssue = o.deliveryIssue && !o.issueResolved;
+  const editable = o.status === "bekliyor" || o.status === "hazirlaniyor";
+  const invoiceable = o.status === "tamamlandi" || o.status === "teslim-bekliyor";
+  return `<div class="o-card ${hasIssue ? "issue" : ""}">
+    <div class="o-head">
+      <span>
+        <span class="num" style="font-weight:500">${esc(o.num)}</span>
+        <span class="status ${esc(o.status)}" style="margin-left:10px">${STATUS_LABEL[o.status] || esc(o.status)}</span>
+        ${hasIssue ? `<span class="status iptal" style="margin-left:8px">Eksik teslimat</span>` : ""}
+        ${o.deliveryConfirmed ? `<span class="eyebrow" style="color:var(--ok);margin-left:8px">Müşteri onayladı</span>` : ""}
+        ${o.edited ? `<span class="eyebrow" style="margin-left:8px">Düzenlendi</span>` : ""}
+      </span>
+      <span class="eyebrow">${esc(o.date || "")}</span>
+    </div>
+    <div class="o-meta">${esc(o.cafe)} · ${esc(o.contact)} · ${esc(o.phone)}</div>
+    ${o.note ? `<div class="o-meta">Not: ${esc(o.note)}</div>` : ""}
+    <div class="o-items">${(o.items || []).map(i =>
+      `${esc(i.name)} ×${i.qty} = ${TL}${fmt(i.price * i.qty)}${i.priceEdited ? `<span class="tag-ozel" title="Liste: ${i.listPrice}">ÖZEL</span>` : ""}${i.manual ? `<span class="tag-man">MANUEL</span>` : ""}`
+    ).join(" &nbsp;·&nbsp; ")}</div>
+    ${hasIssue ? issueBox(o) : ""}
+    <div class="o-actions">
+      <span class="num" style="font-size:15px;font-weight:500">${TL}${fmt(o.total)}</span>
+      <span class="eyebrow num">+${TL}${fmt(o.totalVat || 0)} KDV</span>
+      <span style="flex:1"></span>
+      <select class="sel" onchange="updateOrderStatus('${o.id}', this.value)">
+        <option value="bekliyor" ${o.status === "bekliyor" ? "selected" : ""}>Bekliyor</option>
+        <option value="hazirlaniyor" ${o.status === "hazirlaniyor" ? "selected" : ""}>Hazırlanıyor</option>
+        <option value="teslim-bekliyor" disabled ${o.status === "teslim-bekliyor" ? "selected" : ""}>Teslim onayı bekliyor</option>
+        <option value="tamamlandi" ${o.status === "tamamlandi" ? "selected" : ""}>Tamamlandı</option>
+        <option value="iptal" ${o.status === "iptal" ? "selected" : ""}>İptal</option>
+      </select>
+      ${editable ? `<button class="btn-ghost" onclick="startEdit('${o.id}')">Düzenle</button>` : ""}
+      <button class="btn-ghost" onclick="generateProforma('${o.id}')">Proforma</button>
+      ${invoiceable ? (
+        !o.invoice ? `<button class="btn-ghost" onclick="openInvoiceModal('${o.id}')">Fatura</button>` :
+        o.invoice.status === "taslak" ? `<button class="btn-ghost" style="border-color:#854F0B;color:#854F0B" onclick="openInvoiceModal('${o.id}')">Fatura: Taslak</button>` :
+        `<span class="eyebrow" style="color:var(--ok)">Fatura onaylandı${o.invoice.status === "kesildi" ? " · kesildi" : " · kesim bekliyor"}</span>`
+      ) : ""}
+      <button class="btn-ghost" style="border-color:var(--danger);color:var(--danger)" onclick="deleteOrder('${o.id}')">Sil</button>
+    </div>
+  </div>`;
+}
+
+function issueBox(o) {
+  return `<div class="issue-box">
+    <div class="eyebrow" style="color:var(--danger);margin-bottom:6px">Müşterinin bildirdiği eksikler</div>
+    ${(o.missingItems || []).map(m => `<div>No ${esc(m.code || "—")} · ${esc(m.name)} — sipariş ${m.ordered}, gelen <b>${m.received}</b> (eksik ${m.ordered - m.received})</div>`).join("")}
+    <div class="note-box">Stok bu siparişte zaten düşüldü. Eksiği yeni sipariş olarak girmeyin — gönderin ve "Çözüldü"ye basın; aksi halde stok ikinci kez düşer.</div>
+    <button class="btn-ghost" style="margin-top:10px" onclick="resolveDeliveryIssue('${o.id}')">Çözüldü ve tamamla</button>
   </div>`;
 }
 
