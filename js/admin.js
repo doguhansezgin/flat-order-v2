@@ -114,10 +114,14 @@ function renderOrders() {
     if (o.deliveryIssue && !o.issueResolved) eksik++;
   });
 
+  const openBal = allOrders
+    .filter(o => (o.status === "tamamlandi" || o.status === "teslim-bekliyor") && o.paid !== true)
+    .reduce((t, o) => t + (o.totalWithVat ?? o.total), 0);
   const filter = $("f-status")?.value || "hepsi";
   const list = allOrders.filter(o =>
-    filter === "hepsi" ||
-    (filter === "eksik" ? (o.deliveryIssue && !o.issueResolved) : o.status === filter)
+    (filter === "hepsi" ||
+     (filter === "eksik" ? (o.deliveryIssue && !o.issueResolved) : o.status === filter))
+    && (payFilter === "hepsi" || (payFilter === "odendi" ? o.paid === true : o.paid !== true))
   );
 
   $("pane-orders").innerHTML = `
@@ -128,9 +132,11 @@ function renderOrders() {
       <div class="stat ${eksik > 0 ? "alert" : ""}"><div class="stat-num">${eksik}</div><div class="stat-lbl">Eksik bildirim</div></div>
       <div class="stat"><div class="stat-num">${counts.tamamlandi}</div><div class="stat-lbl">Tamamlandı</div></div>
       <div class="stat"><div class="stat-num">${TL}${fmt(ciro)}</div><div class="stat-lbl">Ciro</div></div>
+      <div class="stat ${openBal > 0 ? "alert" : ""}"><div class="stat-num">${TL}${fmt(openBal)}</div><div class="stat-lbl">Açık bakiye</div></div>
     </div>
     <div class="toolbar">
       <button class="btn-ghost" onclick="toggleSupply()">${showSupply ? "Siparişlere dön" : "Tedarik listesi"}</button>
+      <button class="btn-ghost" onclick="toggleBulk()">${bulkMode ? "Siparişlere dön" : "Toplu proforma"}</button>
       <span class="eyebrow">Filtre</span>
       <select class="sel" id="f-status" onchange="renderOrdersKeep()">
         <option value="hepsi" ${filter === "hepsi" ? "selected" : ""}>Tümü</option>
@@ -141,8 +147,14 @@ function renderOrders() {
         <option value="tamamlandi" ${filter === "tamamlandi" ? "selected" : ""}>Tamamlandı</option>
         <option value="iptal" ${filter === "iptal" ? "selected" : ""}>İptal</option>
       </select>
+      <span class="eyebrow" style="margin-left:10px">Ödeme</span>
+      <select class="sel" id="f-pay" onchange="setPayFilter(this.value)">
+        <option value="hepsi" ${payFilter === "hepsi" ? "selected" : ""}>Tümü</option>
+        <option value="odenmedi" ${payFilter === "odenmedi" ? "selected" : ""}>Ödenmedi</option>
+        <option value="odendi" ${payFilter === "odendi" ? "selected" : ""}>Ödendi</option>
+      </select>
     </div>
-    ${showSupply ? supplyView() :
+    ${bulkMode ? bulkView() : showSupply ? supplyView() :
       (list.length === 0 ? `<div class="empty">Sipariş yok</div>` : list.map(o =>
         editingOrderId === o.id ? editCard(o) : orderCard(o)
       ).join(""))}
@@ -152,6 +164,10 @@ function renderOrders() {
 window.renderOrdersKeep = () => { const v = $("f-status")?.value; renderOrders(); if (v && $("f-status")) $("f-status").value = v; };
 window.toggleSupply = () => { showSupply = !showSupply; renderOrders(); };
 
+let bulkMode = false;       // toplu proforma seçim ekranı
+let bulkSel = {};           // orderId -> true
+let bulkCust = "hepsi";
+let payFilter = "hepsi";    // hepsi | odendi | odenmedi
 let supplyMode = "temin";   // temin | sube
 let supplyCust = "hepsi";   // müşteri filtresi
 
@@ -243,6 +259,9 @@ function orderCard(o) {
         ${hasIssue ? `<span class="status iptal" style="margin-left:8px">Eksik teslimat</span>` : ""}
         ${o.deliveryConfirmed ? `<span class="eyebrow" style="color:var(--ok);margin-left:8px">Müşteri onayladı</span>` : ""}
         ${o.edited ? `<span class="eyebrow" style="margin-left:8px">Düzenlendi</span>` : ""}
+        ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor")
+          ? (o.paid ? `<span class="status tamamlandi" style="margin-left:8px">Ödendi</span>`
+                    : `<span class="status iptal" style="margin-left:8px">Ödenmedi</span>`) : ""}
       </span>
       <span class="eyebrow">${esc(o.date || "")}</span>
     </div>
@@ -263,6 +282,8 @@ function orderCard(o) {
         <option value="tamamlandi" ${o.status === "tamamlandi" ? "selected" : ""}>Tamamlandı</option>
         <option value="iptal" ${o.status === "iptal" ? "selected" : ""}>İptal</option>
       </select>
+      ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor")
+        ? `<button class="btn-ghost" style="${o.paid ? "" : "border-color:var(--ok);color:var(--ok)"}" onclick="togglePaid('${o.id}', ${o.paid === true})">${o.paid ? "Ödemeyi geri al" : "Ödendi işaretle"}</button>` : ""}
       ${editable ? `<button class="btn-ghost" onclick="startEdit('${o.id}')">Düzenle</button>` : ""}
       <button class="btn-ghost" onclick="generateProforma('${o.id}')">Proforma</button>
       ${invoiceable ? (
@@ -1043,12 +1064,13 @@ window.toggleUserDetail = uid => { openUserUid = openUserUid === uid ? null : ui
 function userDebits(uid) {
   return allOrders
     .filter(o => o.uid === uid && (o.status === "tamamlandi" || o.status === "teslim-bekliyor"))
-    .map(o => ({ date: o.createdAt || "", label: `Sipariş ${o.num}`, debit: o.totalWithVat ?? o.total, credit: 0 }));
+    .map(o => ({ date: o.createdAt || "", label: `Sipariş ${o.num}${o.paid ? " · ödendi" : ""}`, debit: o.totalWithVat ?? o.total, credit: 0, paid: o.paid === true }));
 }
+// açık bakiye = ödenmemiş siparişler − serbest tahsilatlar (avans/iade)
 function userBalance(uid) {
-  const borc = userDebits(uid).reduce((s, r) => s + r.debit, 0);
+  const acik = userDebits(uid).filter(r => !r.paid).reduce((s, r) => s + r.debit, 0);
   const tahsil = payments.filter(p => p.uid === uid).reduce((s, p) => s + p.amount, 0);
-  return borc - tahsil;
+  return acik - tahsil;
 }
 
 let stStart = "", stEnd = "";
@@ -1073,20 +1095,21 @@ function statement(uid) {
       <span class="eyebrow">—</span>
       <input class="field" type="date" value="${stEnd}" onchange="setStRange(null, this.value)" style="width:145px;padding:4px 0">
       <span style="flex:1"></span>
-      <span class="eyebrow num">Dönem: borç ${TL}${fmt(donemBorc)} · tahsilat ${TL}${fmt(donemTahsil)} · fark <b>${TL}${fmt(donemBorc - donemTahsil)}</b></span>
+      <span class="eyebrow num">Dönem: borç ${TL}${fmt(donemBorc)} · ödenmemiş <b style="color:var(--danger)">${TL}${fmt(filtered.filter(r => r.debit && !r.paid).reduce((t, r) => t + r.debit, 0))}</b> · serbest tahsilat ${TL}${fmt(donemTahsil)}</span>
     </div>
     ${filtered.length === 0 ? `<div class="empty" style="padding:14px 0">Bu dönemde hareket yok</div>` :
       filtered.map(r => `<div class="sum-row">
         <span class="eyebrow" style="min-width:86px">${r.date ? new Date(r.date).toLocaleDateString("tr-TR") : "—"}</span>
         <span style="flex:1">${esc(r.label)}</span>
-        <span class="num" style="min-width:96px;text-align:right;color:${r.debit ? "var(--danger)" : "var(--ok)"}">${r.debit ? TL + fmt(r.debit) : "−" + TL + fmt(r.credit)}</span>
+        <span class="num" style="min-width:96px;text-align:right;color:${r.debit ? (r.paid ? "var(--faint)" : "var(--danger)") : "var(--ok)"}">${r.debit ? TL + fmt(r.debit) : "−" + TL + fmt(r.credit)}</span>
         ${r.pid ? `<button class="x-btn" onclick="deletePayment('${r.pid}')" aria-label="Tahsilatı sil">×</button>` : `<span style="width:23px"></span>`}
       </div>`).join("")}
     <div style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;margin-top:14px;border-top:0.5px solid var(--hair);padding-top:10px">
-      <span><label class="lbl">Tahsilat ${TL}</label><input class="field" type="number" step="0.01" min="0" id="pay-amount" style="width:120px"></span>
+      <span><label class="lbl">Serbest tahsilat ${TL}</label><input class="field" type="number" step="0.01" min="0" id="pay-amount" style="width:120px"></span>
       <span><label class="lbl">Tarih</label><input class="field" type="date" id="pay-date" value="${new Date().toISOString().slice(0,10)}" style="width:145px"></span>
       <span style="flex:1;min-width:140px"><label class="lbl">Not</label><input class="field" id="pay-note" placeholder="Havale, elden…"></span>
       <button class="btn-ghost" onclick="addPayment('${uid}')">Tahsilat kaydet</button>
+      <div class="eyebrow" style="flex-basis:100%;margin-top:6px">Sipariş bazlı ödemeler Siparişler sekmesinde "Ödendi işaretle" ile kapatılır. Buradaki serbest tahsilat avans/iade gibi durumlar için — bakiyeden ayrıca düşülür.</div>
     </div>`;
 }
 
@@ -1304,4 +1327,132 @@ window.approveInvoice = async function (orderId) {
   });
   document.getElementById("fmodal")?.remove();
   showToast("Fatura onaylandı — kesim Pavo bağlantısını bekliyor");
+};
+
+// =====================================================
+// ÖDEME İŞARETİ
+// =====================================================
+window.setPayFilter = v => { payFilter = v; renderOrders(); };
+
+window.togglePaid = async function (id, isPaid) {
+  await updateDoc(doc(db, "orders", id), isPaid
+    ? { paid: false, paidAt: null }
+    : { paid: true, paidAt: new Date().toISOString() });
+  showToast(isPaid ? "Ödeme işareti kaldırıldı" : "Ödendi olarak işaretlendi");
+};
+
+// =====================================================
+// TOPLU PROFORMA
+// =====================================================
+window.toggleBulk = () => { bulkMode = !bulkMode; if (!bulkMode) bulkSel = {}; showSupply = false; renderOrders(); };
+window.setBulkCust = c => { bulkCust = c; renderOrders(); };
+window.bulkToggle = (id, on) => { if (on) bulkSel[id] = true; else delete bulkSel[id]; renderOrders(); };
+window.bulkAll = function (on) {
+  bulkCandidates().forEach(o => { if (on) bulkSel[o.id] = true; else delete bulkSel[o.id]; });
+  renderOrders();
+};
+
+function bulkCandidates() {
+  return allOrders
+    .filter(o => o.status !== "iptal")
+    .filter(o => bulkCust === "hepsi" || o.cafe === bulkCust)
+    .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+}
+
+function bulkView() {
+  const cands = bulkCandidates();
+  const cafes = [...new Set(allOrders.filter(o => o.status !== "iptal").map(o => o.cafe))]
+    .sort((a, b) => (a || "").localeCompare(b || "", "tr"));
+  const selected = cands.filter(o => bulkSel[o.id]);
+  const selTotal = selected.reduce((t, o) => t + (o.totalWithVat ?? o.total), 0);
+  const cafeCount = new Set(selected.map(o => o.cafe)).size;
+
+  return `<div class="section">
+    <div class="section-title">Toplu proforma — sipariş seçimi</div>
+    <div class="toolbar" style="padding:10px 0 0">
+      <span class="eyebrow">Şube</span>
+      <select class="sel" onchange="setBulkCust(this.value)">
+        <option value="hepsi" ${bulkCust === "hepsi" ? "selected" : ""}>Hepsi</option>
+        ${cafes.map(c => `<option value="${esc(c)}" ${bulkCust === c ? "selected" : ""}>${esc(c)}</option>`).join("")}
+      </select>
+      <button class="btn-ghost" onclick="bulkAll(true)">Tümünü seç</button>
+      <button class="btn-ghost" onclick="bulkAll(false)">Temizle</button>
+    </div>
+
+    ${cands.length === 0 ? `<div class="empty">Sipariş yok</div>` : cands.map(o => `
+      <div class="sum-row">
+        <input type="checkbox" ${bulkSel[o.id] ? "checked" : ""} onchange="bulkToggle('${o.id}', this.checked)" style="width:16px;height:16px;accent-color:var(--ink)">
+        <span class="num" style="min-width:92px">${esc(o.num)}</span>
+        <span class="eyebrow" style="min-width:86px">${o.createdAt ? new Date(o.createdAt).toLocaleDateString("tr-TR") : esc(o.date || "")}</span>
+        <span style="flex:1;min-width:0">${esc(o.cafe)}</span>
+        <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status] || ""}</span>
+        ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor") ? `<span class="eyebrow" style="color:${o.paid ? "var(--ok)" : "var(--danger)"}">${o.paid ? "ödendi" : "ödenmedi"}</span>` : ""}
+        <span class="num" style="min-width:100px;text-align:right">${TL}${fmt(o.totalWithVat ?? o.total)}</span>
+      </div>`).join("")}
+
+    ${selected.length > 0 ? `
+      <div class="total-line"><span>${selected.length} sipariş seçili</span><span class="num">${TL}${fmt(selTotal)}</span></div>
+      ${cafeCount > 1 ? `<div class="note-box" style="margin-top:8px">Dikkat: ${cafeCount} farklı şube seçili. Tek belgede birleşecek — genelde tek şube seçmek istersiniz.</div>` : ""}
+      <button class="btn-solid" onclick="generateBulkProforma()">Toplu proforma oluştur</button>` : ""}
+  </div>`;
+}
+
+window.generateBulkProforma = function () {
+  const selected = allOrders.filter(o => bulkSel[o.id])
+    .sort((a, b) => (a.createdAt || "").localeCompare(b.createdAt || ""));
+  if (selected.length === 0) return;
+
+  // ad + birim fiyat + KDV anahtarıyla birleştir
+  const merged = {};
+  selected.forEach(o => (o.items || []).forEach(i => {
+    const v = i.vat ?? 0.20;
+    const key = `${i.name}|${i.price}|${v}`;
+    const m = merged[key] = merged[key] || { code: i.code, name: i.name, price: i.price, vat: v, qty: 0 };
+    m.qty += i.qty;
+  }));
+  const lines = Object.values(merged).sort((a, b) =>
+    a.name.localeCompare(b.name, "tr") || a.price - b.price);
+
+  const net = lines.reduce((t, l) => t + l.price * l.qty, 0);
+  const vatT = lines.reduce((t, l) => t + l.price * l.qty * l.vat, 0);
+  const f = n => new Intl.NumberFormat("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+  const cafes = [...new Set(selected.map(o => o.cafe))];
+  const dates = selected.map(o => o.createdAt || "").filter(Boolean).sort();
+  const period = dates.length
+    ? `${new Date(dates[0]).toLocaleDateString("tr-TR")} — ${new Date(dates[dates.length - 1]).toLocaleDateString("tr-TR")}`
+    : "";
+  const first = selected[0];
+
+  const rows = lines.map(l => {
+    const lineNet = l.price * l.qty;
+    return `<tr><td>${esc(l.code || "—")}</td><td>${esc(l.name)}</td><td class="r">${l.qty}</td><td class="r">₺${f(l.price)}</td><td class="r">%${Math.round(l.vat * 100)}</td><td class="r">₺${f(lineNet * l.vat)}</td><td class="r b">₺${f(lineNet * (1 + l.vat))}</td></tr>`;
+  }).join("");
+
+  const orderList = selected.map(o =>
+    `<tr><td>${esc(o.num)}</td><td>${o.createdAt ? new Date(o.createdAt).toLocaleDateString("tr-TR") : esc(o.date || "")}</td><td>${esc(o.cafe)}</td><td class="r">₺${f(o.totalWithVat ?? o.total)}</td><td class="r">${(o.status === "tamamlandi" || o.status === "teslim-bekliyor") ? (o.paid ? "Ödendi" : "Ödenmedi") : "—"}</td></tr>`
+  ).join("");
+
+  const html = `<!DOCTYPE html><html lang="tr"><head><meta charset="UTF-8"><title>Toplu Proforma</title>
+<style>*{margin:0;padding:0;box-sizing:border-box}body{font-family:-apple-system,"Segoe UI",Arial,sans-serif;color:#141414;background:#fff;padding:48px;font-size:13px}.top{display:flex;justify-content:space-between;align-items:baseline;padding-bottom:14px;border-bottom:2px solid #141414}.mark{font-size:18px;letter-spacing:6px;font-weight:600}.doc{text-align:right}.doc h1{font-size:13px;letter-spacing:3px;font-weight:600}.doc .sub{font-size:11px;color:#77766F;margin-top:2px}.parties{display:flex;gap:40px;margin:26px 0}.party{flex:1}.plbl{font-size:9px;letter-spacing:2px;text-transform:uppercase;color:#A3A29C;margin-bottom:6px}.pname{font-size:15px;font-weight:600}.pdet{font-size:12px;color:#77766F;margin-top:2px}table{width:100%;border-collapse:collapse;margin-top:6px}th{font-size:9px;letter-spacing:1.5px;text-transform:uppercase;color:#A3A29C;text-align:left;padding:8px;border-bottom:1px solid #141414;font-weight:600}td{padding:9px 8px;border-bottom:0.5px solid #E3E1DA;font-variant-numeric:tabular-nums}.r{text-align:right}th.r{text-align:right}.b{font-weight:600}.totals{margin-left:auto;width:300px;margin-top:16px}.trow{display:flex;justify-content:space-between;padding:6px 0;border-bottom:0.5px solid #E3E1DA;font-variant-numeric:tabular-nums}.trow.grand{border-bottom:0;border-top:2px solid #141414;margin-top:4px;padding-top:10px;font-size:16px;font-weight:600}.sec{margin-top:32px;font-size:9px;letter-spacing:2px;text-transform:uppercase;color:#A3A29C;border-bottom:1px solid #141414;padding-bottom:6px}.foot{margin-top:44px;padding-top:14px;border-top:0.5px solid #E3E1DA;font-size:10px;color:#A3A29C;text-align:center;letter-spacing:0.5px}.print-btn{position:fixed;top:16px;right:16px;background:#141414;color:#fff;border:0;padding:10px 20px;font-size:11px;letter-spacing:2px;cursor:pointer}@media print{.print-btn{display:none}body{padding:24px}}</style></head><body>
+<button class="print-btn" onclick="window.print()">YAZDIR</button>
+<div class="top"><span class="mark">FLAT</span><div class="doc"><h1>TOPLU PROFORMA</h1><div class="sub">${selected.length} sipariş${period ? " · " + period : ""}</div></div></div>
+<div class="parties">
+  <div class="party"><div class="plbl">Satıcı</div><div class="pname">Flat Coffee &amp; Cake</div><div class="pdet">Merkez Üretim</div></div>
+  <div class="party"><div class="plbl">Alıcı</div><div class="pname">${esc(cafes.join(", "))}</div><div class="pdet">${esc(first.contact || "")}${first.phone ? " · " + esc(first.phone) : ""}</div></div>
+</div>
+<table><thead><tr><th>No</th><th>Ürün</th><th class="r">Adet</th><th class="r">Birim</th><th class="r">KDV</th><th class="r">KDV Tutarı</th><th class="r">Toplam</th></tr></thead><tbody>${rows}</tbody></table>
+<div class="totals">
+  <div class="trow"><span>Ara toplam</span><span>₺${f(net)}</span></div>
+  <div class="trow"><span>Toplam KDV</span><span>₺${f(vatT)}</span></div>
+  <div class="trow grand"><span>Genel toplam</span><span>₺${f(net + vatT)}</span></div>
+</div>
+<div class="sec">Kapsanan siparişler</div>
+<table><thead><tr><th>Sipariş</th><th>Tarih</th><th>Şube</th><th class="r">Tutar</th><th class="r">Ödeme</th></tr></thead><tbody>${orderList}</tbody></table>
+<div class="foot">Bu belge proforma niteliğinde olup resmi fatura değildir · Flat Coffee &amp; Cake · ${new Date().toLocaleDateString("tr-TR")}</div>
+</body></html>`;
+
+  const w = window.open("", "_blank");
+  if (!w) { showToast("Açılır pencere engellendi — tarayıcı izni verin"); return; }
+  w.document.write(html);
+  w.document.close();
 };
