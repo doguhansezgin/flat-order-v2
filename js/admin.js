@@ -314,9 +314,7 @@ window.updateOrderStatus = async function (id, status) {
       await updateDoc(doc(db, "orders", id), { status: "tamamlandi", deliveryIssue: false, issueResolved: true });
       showToast("Sipariş manuel tamamlandı");
     } else {
-      const unstocked = order.items.filter(i => { const p = products.find(x => x.id === i.id); return p && p.unstocked; });
-      if (unstocked.length > 0) { showUnstockedModal(order, unstocked); return; }
-      await completeOrder(order, null);
+      await completeOrder(order);
     }
     return;
   }
@@ -354,7 +352,7 @@ async function consumeFIFO(productId, qty) {
   return { costTotal: total, estimated: kalan > 0 };
 }
 
-async function completeOrder(order, unstockedCosts) {
+async function completeOrder(order) {
   const itemsWithCost = [];
   for (const item of order.items) {
     const it = { ...item };
@@ -363,12 +361,13 @@ async function completeOrder(order, unstockedCosts) {
     } else {
       const p = products.find(x => x.id === it.id);
       if (p && p.unstocked) {
-        const c = unstockedCosts?.[it.id];
-        if (c) { it.cost = parseFloat(c); it.costTotal = it.cost * it.qty; }
+        // sipariş üzerine ürün: stok düşümü yok, maliyet üründeki alış fiyatından
+        if (p.cost) { it.cost = p.cost; it.costTotal = p.cost * it.qty; }
       } else if (p) {
         await updateDoc(doc(db, "products", it.id), { stock: (p.stock || 0) - it.qty });
         const fifo = await consumeFIFO(it.id, it.qty);
         if (fifo.costTotal !== null) { it.costTotal = fifo.costTotal; if (fifo.estimated) it.costEstimated = true; }
+        else if (p.cost) { it.costTotal = p.cost * it.qty; it.costEstimated = true; }
       }
     }
     itemsWithCost.push(it);
@@ -384,32 +383,6 @@ async function completeOrder(order, unstockedCosts) {
   }
   showToast("Stok düşüldü, müşteri teslim onayı bekleniyor");
 }
-
-function showUnstockedModal(order, items) {
-  document.getElementById("umodal")?.remove();
-  const m = document.createElement("div");
-  m.id = "umodal"; m.className = "modal-bg";
-  m.innerHTML = `<div class="modal">
-    <div class="section-title">Stoksuz ürün alış fiyatları</div>
-    <p style="font-size:13px;color:var(--soft);margin:10px 0 4px">Bu siparişteki stoksuz ürünlerin alış fiyatını girin (rapor için). Boş bırakılabilir.</p>
-    ${items.map(i => `
-      <label class="lbl">${esc(i.name)} — birim alış (${TL})</label>
-      <input class="field" type="number" step="0.01" min="0" id="uc-${i.id}">`).join("")}
-    <button class="btn-solid" onclick="confirmUnstocked('${order.id}')">Kaydet ve devam et</button>
-    <button class="link" style="margin-top:12px" onclick="document.getElementById('umodal').remove()">Vazgeç</button>
-  </div>`;
-  document.body.appendChild(m);
-  window._pendingUnstocked = { order, items };
-}
-
-window.confirmUnstocked = async function (orderId) {
-  const { order, items } = window._pendingUnstocked || {};
-  if (!order || order.id !== orderId) return;
-  const costs = {};
-  items.forEach(i => { const v = $("uc-" + i.id)?.value; if (v) costs[i.id] = v; });
-  document.getElementById("umodal")?.remove();
-  await completeOrder(order, Object.keys(costs).length ? costs : null);
-};
 
 window.resolveDeliveryIssue = async function (id) {
   if (!confirm('Eksik ürünler tamamlandı mı? Sipariş "Tamamlandı" olacak.\n\nNot: Stok tekrar düşülmez.')) return;
@@ -801,9 +774,10 @@ ${o.note ? `<div class="note">Not: ${esc(o.note)}</div>` : ""}
 // =====================================================
 let prodFilter = "Tümü";
 let prodOpenId = null; // stok girişi açık ürün
+let prodEditId = null; // detay düzenleme açık ürün
 
 function stockBadge(p) {
-  if (p.unstocked) return `<span class="eyebrow">Stoksuz satış</span>`;
+  if (p.unstocked) return `<span class="eyebrow">Sipariş üzerine</span>`;
   const s = p.stock ?? 0;
   const min = p.minStock ?? 5;
   if (s < 0) return `<span class="stock-note low">Eksik · ${s} — en az ${-s} alınmalı</span>`;
@@ -849,10 +823,11 @@ function renderProducts() {
         <span style="flex:1;min-width:90px"><label class="lbl">Emoji</label><input class="field" id="np-emoji" placeholder="☕"></span>
         <span style="flex:2;min-width:180px"><label class="lbl">Fotoğraf URL</label><input class="field" id="np-img" placeholder="https://…"></span>
         <span style="flex:1;min-width:130px"><label class="lbl">Temin yeri</label><input class="field" id="np-temin" placeholder="Merkez üretim"></span>
+        <span style="flex:1;min-width:110px"><label class="lbl">Alış fiyatı ${TL}</label><input class="field" type="number" step="0.01" min="0" id="np-cost" placeholder="—"></span>
       </div>
       <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;cursor:pointer">
         <input type="checkbox" id="np-unstocked" style="width:15px;height:15px;accent-color:var(--ink)">
-        Stoksuz satış <span class="eyebrow">— sipariş tamamlanırken alış fiyatı sorulur</span>
+        Sipariş üzerine <span class="eyebrow">— stok takibi yapılmaz, tedarik listesinde çıkar</span>
       </label>
       <button class="btn-ghost" style="margin-top:14px" onclick="addProduct()">Ürünü ekle</button>
     </div>
@@ -887,11 +862,12 @@ window.setProdFilter = c => { prodFilter = c; renderProducts(); };
 
 function prodRow(p) {
   const open = prodOpenId === p.id;
+  const editing = prodEditId === p.id;
   return `<div class="edit-row" style="align-items:flex-start;padding:12px 0">
     <div style="flex:2;min-width:160px">
       <div class="eyebrow">No ${esc(p.code || "—")} · ${esc(p.cat || "—")}</div>
       <div>${p.emoji || ""} ${esc(p.name)}</div>
-      <div style="margin-top:3px">${stockBadge(p)}${p.img ? ` <span class="eyebrow">foto ✓</span>` : ""}</div>
+      <div style="margin-top:3px">${stockBadge(p)}${p.img ? ` <span class="eyebrow">foto ✓</span>` : ""}${p.cost ? ` <span class="eyebrow num">alış ${TL}${fmt(p.cost)}</span>` : ""}</div>
     </div>
     <label class="eyebrow">Fiyat ${TL}<input type="number" step="0.01" min="0" value="${p.price}" id="pp-${p.id}"></label>
     <label class="eyebrow">Stok <input type="number" value="${p.unstocked ? "" : (p.stock ?? 0)}" placeholder="${p.unstocked ? "—" : "0"}" id="ps-${p.id}" ${p.unstocked ? 'disabled style="opacity:.35"' : ""}></label>
@@ -905,9 +881,35 @@ function prodRow(p) {
     </select></label>
     <span style="display:flex;gap:8px;align-items:center;padding-top:12px">
       <button class="btn-ghost" onclick="saveProduct('${p.id}')">Kaydet</button>
+      <button class="btn-ghost" onclick="toggleProdEdit('${p.id}')">${editing ? "Kapat" : "Detay"}</button>
       ${p.unstocked ? "" : `<button class="btn-ghost" onclick="toggleStockEntry('${p.id}')">Stok girişi</button>`}
       <button class="x-btn" onclick="deleteProduct('${p.id}', '${esc(p.name)}')" aria-label="Ürünü sil">×</button>
     </span>
+
+    ${editing ? `<div style="flex-basis:100%;border:0.5px solid var(--hair);padding:14px;margin-top:8px">
+      <div class="eyebrow" style="margin-bottom:6px">Ürün detayları</div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <span style="flex:1;min-width:100px"><label class="lbl">Kod</label><input class="field" id="ec-${p.id}" value="${esc(p.code || "")}"></span>
+        <span style="flex:2;min-width:180px"><label class="lbl">Ürün adı</label><input class="field" id="en-${p.id}" value="${esc(p.name || "")}"></span>
+        <span style="flex:1;min-width:130px"><label class="lbl">Kategori</label>
+          <select class="sel" id="ek-${p.id}" style="width:100%;margin-top:6px">
+            ${siteCategories.map(c => `<option value="${esc(c.name)}" ${c.name === p.cat ? "selected" : ""}>${esc(c.name)}</option>`).join("")}
+            ${siteCategories.some(c => c.name === p.cat) ? "" : `<option value="${esc(p.cat || "")}" selected>${esc(p.cat || "—")}</option>`}
+          </select></span>
+      </div>
+      <div style="display:flex;gap:16px;flex-wrap:wrap">
+        <span style="flex:1;min-width:110px"><label class="lbl">Alış fiyatı ${TL}</label><input class="field" type="number" step="0.01" min="0" id="eb-${p.id}" value="${p.cost ?? ""}" placeholder="—"></span>
+        <span style="flex:1;min-width:90px"><label class="lbl">Emoji</label><input class="field" id="ee-${p.id}" value="${esc(p.emoji || "")}"></span>
+        <span style="flex:2;min-width:180px"><label class="lbl">Fotoğraf URL</label><input class="field" id="ei-${p.id}" value="${esc(p.img || "")}" placeholder="https://…"></span>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;margin-top:14px;font-size:13px;cursor:pointer">
+        <input type="checkbox" id="eu-${p.id}" ${p.unstocked ? "checked" : ""} style="width:15px;height:15px;accent-color:var(--ink)">
+        Sipariş üzerine <span class="eyebrow">— stok takibi yapılmaz, tedarik listesinde çıkar</span>
+      </label>
+      <div class="eyebrow" style="margin-top:8px">Sipariş üzerine ürünlerde maliyet, buradaki alış fiyatından hesaplanır.</div>
+      <button class="btn-ghost" style="margin-top:12px" onclick="saveProductDetail('${p.id}')">Detayları kaydet</button>
+    </div>` : ""}
+
     ${open ? `<div style="flex-basis:100%;border:0.5px solid var(--hair);padding:12px 14px;margin-top:8px">
       <div class="eyebrow" style="margin-bottom:4px">Stok girişi — ${esc(p.name)}</div>
       <div style="display:flex;gap:14px;flex-wrap:wrap;align-items:flex-end">
@@ -947,6 +949,8 @@ window.addProduct = async function () {
   if (img) data.img = img;
   const temin = $("np-temin").value.trim();
   if (temin) data.temin = temin;
+  const cost = num($("np-cost").value);
+  if (cost > 0) data.cost = cost;
   await addDoc(collection(db, "products"), data);
   showToast("Ürün eklendi");
 };
@@ -1455,4 +1459,26 @@ window.generateBulkProforma = function () {
   if (!w) { showToast("Açılır pencere engellendi — tarayıcı izni verin"); return; }
   w.document.write(html);
   w.document.close();
+};
+
+// ---- ürün detay düzenleme ----
+window.toggleProdEdit = id => { prodEditId = prodEditId === id ? null : id; prodOpenId = null; renderProducts(); };
+
+window.saveProductDetail = async function (id) {
+  const code = $("ec-" + id).value.trim();
+  const name = $("en-" + id).value.trim();
+  const cat = $("ek-" + id).value;
+  if (!code || !name) { showToast("Kod ve ad boş olamaz"); return; }
+  if (products.some(p => p.id !== id && p.code === code)) { showToast("Bu kod başka üründe kullanılıyor"); return; }
+  const cost = num($("eb-" + id).value);
+  const upd = {
+    code, name, cat,
+    emoji: $("ee-" + id).value.trim(),
+    img: $("ei-" + id).value.trim(),
+    unstocked: $("eu-" + id).checked
+  };
+  if (cost > 0) upd.cost = cost; else upd.cost = null;
+  await updateDoc(doc(db, "products", id), upd);
+  prodEditId = null;
+  showToast("Ürün güncellendi");
 };
