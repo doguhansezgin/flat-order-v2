@@ -102,15 +102,34 @@ window.doGoogleLogin = async function () {
     await ensureUserDoc(res.user);
   } catch (e) {
     if (e.code === "auth/popup-blocked" || e.code === "auth/popup-closed-by-user" && /Mobi|Android/i.test(navigator.userAgent) || e.code === "auth/operation-not-supported-in-this-environment") {
-      try { await signInWithRedirect(auth, googleProvider); } catch (_) { showAuthErr("Google girişi başarısız."); }
-    } else if (e.code !== "auth/popup-closed-by-user") {
-      showAuthErr("Google girişi başarısız.");
+      try { await signInWithRedirect(auth, googleProvider); } catch (e2) { showAuthErr(googleErrText(e2)); }
+    } else if (e.code !== "auth/popup-closed-by-user" && e.code !== "auth/cancelled-popup-request") {
+      showAuthErr(googleErrText(e));
     }
   }
 };
 
-// Yönlendirmeli girişten dönüşte üyelik kaydını garanti et
-getRedirectResult(auth).then(res => { if (res?.user) return ensureUserDoc(res.user); }).catch(() => {});
+// Google hata kodunu anlaşılır mesaja çevir; kodu da göster ki sebebi ekrandan okuyabilelim
+function googleErrText(e) {
+  const code = (e && e.code) || "bilinmiyor";
+  const inApp = /FBAN|FBAV|Instagram|WhatsApp|Line\/|; wv\)/i.test(navigator.userAgent);
+  const msgs = {
+    "auth/unauthorized-domain": "Bu site adresi Firebase'de yetkili değil (Authentication → Settings → Authorized domains).",
+    "auth/popup-blocked": "Tarayıcı açılır pencereyi engelledi. Açılır pencerelere izin verip tekrar deneyin.",
+    "auth/network-request-failed": "İnternet bağlantısı sorunu. Bağlantıyı kontrol edip tekrar deneyin.",
+    "auth/web-storage-unsupported": "Tarayıcı çerezleri/depolamayı engelliyor. Gizli sekme dışında, çerezler açıkken deneyin.",
+    "auth/operation-not-allowed": "Google girişi Firebase'de kapalı (Authentication → Sign-in method).",
+    "auth/user-disabled": "Bu hesap devre dışı bırakılmış.",
+    "auth/account-exists-with-different-credential": "Bu e-posta başka bir yöntemle kayıtlı. E-posta ve şifreyle giriş yapın.",
+    "auth/internal-error": "Google girişi tamamlanamadı."
+  };
+  let t = msgs[code] || "Google girişi başarısız.";
+  if (inApp) t += " Linki WhatsApp/Instagram içinden değil, Safari veya Chrome'da açın.";
+  return t + " (Kod: " + code + ")";
+}
+
+// Yönlendirmeli girişten dönüşte üyelik kaydını garanti et; hata varsa göster
+getRedirectResult(auth).then(res => { if (res?.user) return ensureUserDoc(res.user); }).catch(e => { try { showAuthErr(googleErrText(e)); } catch (_) {} });
 
 window.doForgotPassword = async function () {
   const email = $("login-email").value.trim();
