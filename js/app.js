@@ -337,15 +337,23 @@ window.submitOrder = async function () {
   const totalVat = items.reduce((s, i) => s + i.vatAmount, 0);
 
   try {
+    const num = "SP" + Date.now().toString().slice(-6), createdAt = new Date().toISOString();
     const ref = await addDoc(collection(db, "orders"), {
-      num: "SP" + Date.now().toString().slice(-6),
+      num,
       uid: currentUser.uid, cafe, contact, phone,
       note: $("f-note").value,
       items, total, totalVat, totalWithVat: total + totalVat,
       status: "bekliyor",
-      createdAt: new Date().toISOString(),
+      createdAt,
       date: new Date().toLocaleString("tr-TR")
     });
+    // teslim takvimi için herkese açık kısa not: sadece şube, ürün adı/adedi/kategorisi ve saat
+    try {
+      await setDoc(doc(db, "teslim", ref.id), {
+        uid: currentUser.uid, num, cafe, createdAt,
+        items: items.map(i => ({ n: i.name, q: i.qty, c: products.find(x => x.id == i.id)?.cat || "" }))
+      });
+    } catch (e) { console.warn("teslim notu yazılamadı", e?.code); }
     cart = {};
     renderBar();
     showView("orders");

@@ -1,7 +1,7 @@
 // FLAT ORDER — panel: Siparişler + Sipariş Gir
 import { db, auth, ADMIN_EMAILS } from "./config.js?v=1";
 import {
-  collection, doc, addDoc, updateDoc, deleteDoc, getDoc, getDocs, onSnapshot
+  collection, doc, addDoc, updateDoc, deleteDoc, getDoc, getDocs, onSnapshot, setDoc
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { onAuthStateChanged, signOut, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 
@@ -80,6 +80,23 @@ function deliveryBlock() {
     <div class="dlv-f">Kural: 15:00'e kadar gelen sipariş o gün dahil ${[...new Set(siteCategories.filter(c => +c.deliveryDays > 0).map(c => `${c.name} ${c.deliveryDays} gün`))].join(", ")}; son gün 19:00'a kadar şube dolabında. Teslim edilince “Teslim onayı bekliyor” yapılınca listeden düşer.</div>
   </div>`;
 }
+// /teslim koleksiyonu: Defter'in okuduğu herkese açık teslim listesi; panel açıkken siparişlerle eşitlenir
+let teslimSig = "";
+async function syncTeslim() {
+  if (!siteCategories.length || !products.length) return;
+  const want = {};
+  allOrders.filter(o => OPEN_ST(o.status)).forEach(o => { const dl = deadlineOf(o); if (dl) want[o.id] = { uid: o.uid || "", num: o.num, cafe: o.cafe, createdAt: o.createdAt || "", dl: dl.at, items: dl.items.map(i => ({ n: i.name, q: i.qty, c: (products.find(p => p.id === i.id)?.cat) || "" })) }; });
+  const days = {}; siteCategories.forEach(c => { if (+c.deliveryDays > 0) days[trLow(c.name)] = +c.deliveryDays; });
+  const sig = JSON.stringify([want, days]); if (sig === teslimSig) return; teslimSig = sig;
+  try {
+    const cur = await getDocs(collection(db, "teslim"));
+    const ops = [];
+    cur.docs.forEach(d => { if (d.id !== "_cfg" && !want[d.id]) ops.push(deleteDoc(doc(db, "teslim", d.id))); });
+    Object.entries(want).forEach(([id, v]) => ops.push(setDoc(doc(db, "teslim", id), v)));
+    ops.push(setDoc(doc(db, "teslim", "_cfg"), { days, at: new Date().toISOString() }));
+    await Promise.all(ops);
+  } catch (e) { teslimSig = ""; console.warn("teslim eşitlenemedi", e?.code); }
+}
 setInterval(() => { const b = document.getElementById("dlv-box"); if (b && activeTab === "orders") b.outerHTML = deliveryBlock(); }, 60000);
 
 function showToast(msg) {
@@ -115,11 +132,11 @@ function startListeners() {
     if (activeTab === "users") renderUsers();
   });
   onSnapshot(collection(db, "categories"), snap => {
-    siteCategories = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order || 0) - (b.order || 0));
+    siteCategories = snap.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => (a.order || 0) - (b.order || 0)); syncTeslim();
     if (activeTab === "products") renderProducts();
   });
   unsubP = onSnapshot(collection(db, "products"), snap => {
-    products = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+    products = snap.docs.map(d => ({ id: d.id, ...d.data() })); syncTeslim();
     products.sort((a, b) => (a.code || "").localeCompare(b.code || "", "tr", { numeric: true }));
     if (activeTab === "neworder") renderNewOrder();
     if (activeTab === "products") renderProducts();
@@ -128,6 +145,7 @@ function startListeners() {
     allOrders = snap.docs.map(d => ({ id: d.id, ...d.data() }));
     allOrders.sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
     if (activeTab === "orders") renderOrders();
+    syncTeslim();
   });
 }
 
