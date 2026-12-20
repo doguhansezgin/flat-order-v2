@@ -31,6 +31,57 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const STATUS_LABEL = { bekliyor: "Bekliyor", hazirlaniyor: "Hazırlanıyor", "teslim-bekliyor": "Teslim onayı bekliyor", tamamlandi: "Tamamlandı", iptal: "İptal" };
 const num = v => { const n = parseFloat(String(v).replace(",", ".")); return isNaN(n) ? 0 : n; };
 
+// =====================================================
+// TESLİM SÜRESİ — 15:00'e kadar gelen sipariş o gün dahil N günde,
+// son günün 19:00'una kadar şube dolabında olmalı (N = kategorinin teslim günü)
+// =====================================================
+const DAY = 86400e3, TZ = 3 * 3600e3;               // İstanbul = UTC+3, yaz saati yok
+const OPEN_ST = s => s === "bekliyor" || s === "hazirlaniyor";
+const GUN = ["Paz", "Pzt", "Sal", "Çar", "Per", "Cum", "Cmt"];
+const AY = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
+const trLow = x => String(x || "").toLocaleLowerCase("tr").trim();
+function deadlineOf(o) {
+  const byName = {};
+  siteCategories.forEach(c => { if (+c.deliveryDays > 0) byName[trLow(c.name)] = { d: +c.deliveryDays, n: c.name }; });
+  const hit = [];
+  for (const it of o.items || []) {
+    const p = products.find(x => x.id === it.id) || products.find(x => x.code && x.code === it.code);
+    const c = p && byName[trLow(p.cat)];
+    if (c) hit.push({ it, c });
+  }
+  if (!hit.length) return null;
+  const days = Math.min(...hit.map(h => h.c.d));
+  const created = Date.parse(o.createdAt || "") || Date.now();
+  const loc = created + TZ;
+  let day1 = Math.floor(loc / DAY) * DAY;              // siparişin İstanbul'daki günü (00:00, UTC olarak)
+  if (new Date(loc).getUTCHours() >= 15) day1 += DAY;  // 15:00'ten sonra → ertesi gün sayılır
+  const at = day1 + (days - 1) * DAY + 19 * 3600e3 - TZ;
+  return { at, days, cats: [...new Set(hit.map(h => h.c.n))], items: hit.map(h => h.it) };
+}
+function dlDate(at) { const d = new Date(at + TZ); return `${GUN[d.getUTCDay()]} ${d.getUTCDate()} ${AY[d.getUTCMonth()]} · 19:00`; }
+function dlLeft(at) {
+  const now = Date.now(), diff = at - now;
+  const sameDay = Math.floor((at + TZ) / DAY) === Math.floor((now + TZ) / DAY);
+  if (diff < 0) { const h = Math.floor(-diff / 3600e3); return { cls: "late", t: `Gecikti · ${h >= 24 ? Math.floor(h / 24) + " gün " + (h % 24) + " sa" : h + " sa " + Math.floor(-diff % 3600e3 / 60e3) + " dk"}` }; }
+  const h = Math.floor(diff / 3600e3), m = Math.floor(diff % 3600e3 / 60e3);
+  if (sameDay) return { cls: "today", t: `Bugün 19:00'a kadar · ${h} sa ${m} dk kaldı` };
+  const tomorrow = Math.floor((at + TZ) / DAY) - Math.floor((now + TZ) / DAY) === 1;
+  return { cls: tomorrow ? "soon" : "", t: tomorrow ? "Yarın 19:00'a kadar" : `${Math.floor(diff / DAY) + 1} gün kaldı` };
+}
+function deliveryBlock() {
+  const list = allOrders.filter(o => OPEN_ST(o.status)).map(o => ({ o, dl: deadlineOf(o) })).filter(x => x.dl).sort((a, b) => a.dl.at - b.dl.at);
+  const late = list.filter(x => x.dl.at < Date.now()).length;
+  return `<div class="dlv" id="dlv-box">
+    <div class="dlv-h"><span class="eyebrow">Teslim takvimi</span><span class="dlv-sub">${list.length ? `${list.length} sipariş teslim bekliyor${late ? ` · <b class="dlv-late">${late} gecikmiş</b>` : ""}` : "Süreli teslimat bekleyen sipariş yok"}</span></div>
+    ${list.map(({ o, dl }) => { const L = dlLeft(dl.at); return `<div class="dlv-r ${L.cls}">
+      <div class="dlv-l"><b>${esc(o.cafe)}</b> <span class="num dlv-n">${esc(o.num)}</span> <span class="status ${esc(o.status)}">${STATUS_LABEL[o.status]}</span>
+        <div class="dlv-i">${dl.items.map(i => `${esc(i.name)} ×${fmt(i.qty)}`).join(" · ")}</div></div>
+      <div class="dlv-t"><div class="dlv-d">${dlDate(dl.at)}</div><div class="dlv-k">${L.t}</div></div></div>`; }).join("")}
+    <div class="dlv-f">Kural: 15:00'e kadar gelen sipariş o gün dahil ${[...new Set(siteCategories.filter(c => +c.deliveryDays > 0).map(c => `${c.name} ${c.deliveryDays} gün`))].join(", ")}; son gün 19:00'a kadar şube dolabında. Teslim edilince “Teslim onayı bekliyor” yapılınca listeden düşer.</div>
+  </div>`;
+}
+setInterval(() => { const b = document.getElementById("dlv-box"); if (b && activeTab === "orders") b.outerHTML = deliveryBlock(); }, 60000);
+
 function showToast(msg) {
   const t = $("toast");
   t.textContent = msg; t.classList.add("show");
@@ -125,6 +176,7 @@ function renderOrders() {
   );
 
   $("pane-orders").innerHTML = `
+    ${deliveryBlock()}
     <div class="stats">
       <div class="stat"><div class="stat-num">${counts.bekliyor}</div><div class="stat-lbl">Bekleyen</div></div>
       <div class="stat"><div class="stat-num">${counts.hazirlaniyor}</div><div class="stat-lbl">Hazırlanıyor</div></div>
@@ -257,6 +309,7 @@ function orderCard(o) {
         <span class="num" style="font-weight:500">${esc(o.num)}</span>
         <span class="status ${esc(o.status)}" style="margin-left:10px">${STATUS_LABEL[o.status] || esc(o.status)}</span>
         ${hasIssue ? `<span class="status iptal" style="margin-left:8px">Eksik teslimat</span>` : ""}
+        ${(() => { if (!OPEN_ST(o.status)) return ""; const dl = deadlineOf(o); if (!dl) return ""; const L = dlLeft(dl.at); return `<span class="dlv-badge ${L.cls}">Son teslim ${dlDate(dl.at)}</span>`; })()}
         ${o.deliveryConfirmed ? `<span class="eyebrow" style="color:var(--ok);margin-left:8px">Müşteri onayladı</span>` : ""}
         ${o.edited ? `<span class="eyebrow" style="margin-left:8px">Düzenlendi</span>` : ""}
         ${(o.status === "tamamlandi" || o.status === "teslim-bekliyor")
